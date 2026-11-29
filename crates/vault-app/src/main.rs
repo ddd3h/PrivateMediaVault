@@ -1,0 +1,33 @@
+mod app;
+mod busy;
+mod dialogs;
+mod home;
+mod menu;
+mod player_view;
+mod settings_ui;
+mod theme;
+mod thumbs;
+mod unlock;
+mod util;
+mod viewer;
+
+fn main() -> eframe::Result {
+    let settings = vault_core::settings::Settings::load(vault_core::settings::default_settings_path());
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Private Media Vault")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([960.0, 600.0])
+        .with_drag_and_drop(true);
+    if let Some(b) = settings.get("windowBounds").filter(|v| v.is_object()) {
+        let f = |k: &str| b.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
+        if let (Some(x), Some(y), Some(w), Some(h)) = (f("x"), f("y"), f("width"), f("height")) {
+            viewport = viewport.with_position([x, y]).with_inner_size([w.max(960.0), h.max(600.0)]);
+        }
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native(
+        "Private Media Vault",
+        options,
+        Box::new(|cc| Ok(Box::new(app::App::new(cc, settings)))),
+    )
+}

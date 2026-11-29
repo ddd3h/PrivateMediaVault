@@ -8,3 +8,6 @@ release/
 resources/bin/ffmpeg
 resources/bin/ffprobe
 .claude/settings.local.json
+target/
+Cargo.lock.bak
+dist-release/
