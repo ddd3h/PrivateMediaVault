@@ -1,0 +1,20 @@
+[package]
+name = "vault-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "private-media-vault"
+path = "src/main.rs"
+
+[dependencies]
+vault-core = { path = "../vault-core" }
+vault-player = { path = "../vault-player" }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
+egui = "0.31"
+rfd = "0.15"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+bytemuck = { version = "1", features = ["extern_crate_alloc"] }
+muda = "0.17"
