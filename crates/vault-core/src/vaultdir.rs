@@ -189,6 +189,11 @@ fn read_full(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
     Ok(n)
 }
 
+/// Threads used to seal one blob's chunks in parallel (each seals one chunk per batch).
+fn seal_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8)
+}
+
 /// Encrypt `size` bytes from `src` into the blob called `name`. Written to a temp file and
 /// renamed, so a crash never leaves a readable half-file.
 pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64, chunk: usize) -> Result<()> {
@@ -204,14 +209,40 @@ pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64
         header[16..].copy_from_slice(&salt);
         f.write_all(&header)?;
         let n_chunks = size.div_ceil(chunk as u64).max(1);
-        let mut buf = Zeroizing::new(vec![0u8; chunk]);
-        for idx in 0..n_chunks {
-            let last = idx + 1 == n_chunks;
-            let want = if last { (size - idx * chunk as u64) as usize } else { chunk };
+        // Read a batch of chunks, seal them on parallel threads, write them in order.
+        // The file layout is the same as sealing one chunk at a time.
+        let batch = if n_chunks > 1 { seal_threads() } else { 1 };
+        let mut buf = Zeroizing::new(vec![0u8; chunk * batch]);
+        let mut idx = 0u64;
+        while idx < n_chunks {
+            let count = (n_chunks - idx).min(batch as u64);
+            let want = ((idx + count) * chunk as u64).min(size) - idx * chunk as u64;
+            let want = want as usize;
             if read_full(src, &mut buf[..want])? != want {
                 return Err(other("読み込み中にファイルが変更されました"));
             }
-            f.write_all(&seal(&c, idx, last, &buf[..want])?)?;
+            let pieces: Vec<&[u8]> = if want == 0 { vec![&[][..]] } else { buf[..want].chunks(chunk).collect() };
+            let last_of = |i: usize| idx + i as u64 + 1 == n_chunks;
+            let sealed: Vec<Result<Vec<u8>>> = if pieces.len() == 1 {
+                vec![seal(&c, idx, last_of(0), pieces[0])]
+            } else {
+                std::thread::scope(|s| {
+                    let c = &c;
+                    let handles: Vec<_> = pieces
+                        .iter()
+                        .enumerate()
+                        .map(|(i, piece)| s.spawn(move || seal(c, idx + i as u64, last_of(i), piece)))
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| Err(other("暗号化に失敗しました"))))
+                        .collect()
+                })
+            };
+            for part in sealed {
+                f.write_all(&part?)?;
+            }
+            idx += count;
         }
         f.sync_all()?;
         Ok(())

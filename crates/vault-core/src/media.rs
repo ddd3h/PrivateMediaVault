@@ -311,8 +311,15 @@ pub fn resume_imports(conn: &Connection, lib: &Library) -> Result<Vec<String>> {
     Ok(ids)
 }
 
+/// How many sources the helper thread may analyse ahead of the one being stored.
+const LOOKAHEAD: usize = 2;
+
 /// Process queue entries. Each item either commits completely or leaves no media row;
 /// transient/partial files are removed before the failure is reported.
+///
+/// A helper thread probes and thumbnails the next sources while this thread encrypts and
+/// stores the current one, so each file costs roughly max(analysis, storage) instead of
+/// their sum. Only one analysis runs at a time, as before. All DB work stays on this thread.
 pub fn run_import_queue(
     conn: &Connection,
     lib: &Library,
@@ -324,6 +331,9 @@ pub fn run_import_queue(
     let _ = conn.pragma_update(None, "synchronous", "FULL");
     let _ = conn.pragma_update(None, "fullfsync", "ON");
     let total = ids.len();
+
+    // Pass 1: settle entries that need no file work, keep the rest in queue order.
+    let mut work: Vec<(usize, QueueRow, String, ImportOptions)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let row = match load_queue_row(conn, id) {
             Ok(Some(row)) => row,
@@ -350,7 +360,6 @@ pub fn run_import_queue(
             result.imported.push(row.id);
             continue;
         }
-        progress(ImportProgress { current: i + 1, total, filename: name.clone() });
         let opts: ImportOptions = match serde_json::from_str(&row.options) {
             Ok(opts) => opts,
             Err(e) => {
@@ -360,27 +369,49 @@ pub fn run_import_queue(
                 continue;
             }
         };
-        let claimed = conn
-            .execute(
-                "UPDATE import_queue SET status = 'importing', error = NULL WHERE id = ?1 AND status = 'pending'",
-                [&row.id],
-            )
-            .map(|n| n == 1)
-            .unwrap_or(false);
-        if !claimed {
-            continue;
-        }
-        match import_one(conn, lib, video, &row.id, Path::new(&row.source), &opts, &row.file_ref, &row.thumb_ref) {
-            Ok(id) => result.imported.push(id),
-            Err(e) => {
-                let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
-                // Keep the failed entry: the source may reappear (external drive) or the
-                // disk may have been full. The UI offers an explicit retry.
-                mark_failed(conn, &row.id, &e.to_string());
-                push_failure(&mut result, name, e.to_string());
+        work.push((i, row, name, opts));
+    }
+
+    // Pass 2: analyse ahead on a helper thread, store and commit here.
+    let sources: Vec<PathBuf> = work.iter().map(|(_, row, _, _)| PathBuf::from(&row.source)).collect();
+    std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Prepared>(LOOKAHEAD);
+        s.spawn(move || {
+            for src in &sources {
+                if tx.send(prepare(video, src)).is_err() {
+                    break;
+                }
+            }
+        });
+        for (i, row, name, opts) in work {
+            progress(ImportProgress { current: i + 1, total, filename: name.clone() });
+            let src = Path::new(&row.source);
+            let claimed = conn
+                .execute(
+                    "UPDATE import_queue SET status = 'importing', error = NULL WHERE id = ?1 AND status = 'pending'",
+                    [&row.id],
+                )
+                .map(|n| n == 1)
+                .unwrap_or(false);
+            if !claimed {
+                let _ = rx.recv(); // keep the helper's results aligned with `work`
+                continue;
+            }
+            // Store first, then take the analysis the helper made meanwhile. The helper only
+            // stops early if it died; then analyse here instead.
+            let prepared = || rx.recv().unwrap_or_else(|_| prepare(video, src));
+            match import_one(conn, lib, &row.id, src, &opts, &row.file_ref, &row.thumb_ref, prepared) {
+                Ok(id) => result.imported.push(id),
+                Err(e) => {
+                    let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
+                    // Keep the failed entry: the source may reappear (external drive) or the
+                    // disk may have been full. The UI offers an explicit retry.
+                    mark_failed(conn, &row.id, &e.to_string());
+                    push_failure(&mut result, name, e.to_string());
+                }
             }
         }
-    }
+    });
     result
 }
 
@@ -437,7 +468,7 @@ pub fn retry_failed_imports(conn: &Connection, lib: &Library) -> Result<Vec<Stri
     Ok(ids)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct SourceStamp {
     len: u64,
     modified: Option<std::time::SystemTime>,
@@ -459,32 +490,66 @@ impl SourceStamp {
     }
 }
 
+/// Metadata and thumbnail of one source, computed before it is stored.
+struct Prepared {
+    stamp: Result<SourceStamp>,
+    probe: thumbnail::Probe,
+    thumb: Option<Vec<u8>>,
+}
+
+/// Read the source's stamp, then probe and thumbnail it. A panic inside the image decoder
+/// or video backend only costs this file its metadata and thumbnail.
+fn prepare(video: &dyn VideoBackend, src: &Path) -> Prepared {
+    let stamp = SourceStamp::read(src);
+    if stamp.is_err() {
+        return Prepared { stamp, probe: thumbnail::Probe::default(), thumb: None };
+    }
+    let analysed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match thumbnail::classify(src) {
+        Some(MediaType::Image) => (thumbnail::probe_image(src), thumbnail::image_thumbnail(src)),
+        Some(MediaType::Video) => (video.probe(src), video.thumbnail(src)),
+        None => (thumbnail::Probe::default(), None),
+    }));
+    let (probe, thumb) = analysed.unwrap_or_default();
+    Prepared { stamp, probe, thumb }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn import_one(
     conn: &Connection,
     lib: &Library,
-    video: &dyn VideoBackend,
     id: &str,
     src: &Path,
     opts: &ImportOptions,
     expected_file_ref: &str,
     expected_thumb_ref: &str,
+    prepared: impl FnOnce() -> Prepared,
 ) -> Result<String> {
-    let kind = thumbnail::classify(src).ok_or_else(|| Error::Other("unsupported".into()))?;
-    let stamp = SourceStamp::read(src)?;
-
-    // Probe and thumbnail from the source first, then store.
-    let (probe, thumb) = match kind {
-        MediaType::Image => (thumbnail::probe_image(src), thumbnail::image_thumbnail(src)),
-        MediaType::Video => (video.probe(src), video.thumbnail(src)),
+    // Every early return still collects the analysis, to stay aligned with the helper.
+    let Some(kind) = thumbnail::classify(src) else {
+        let _ = prepared();
+        return Err(Error::Other("unsupported".into()));
     };
-    stamp.verify(src)?;
-
-    let file_ref = lib.store_media(conn, id, src, kind)?;
+    let stamp = match SourceStamp::read(src) {
+        Ok(stamp) => stamp,
+        Err(e) => {
+            let _ = prepared();
+            return Err(e);
+        }
+    };
+    let stored = lib.store_media(conn, id, src, kind);
+    let Prepared { stamp: probed, probe, thumb } = prepared();
+    let file_ref = stored?;
     if file_ref != expected_file_ref {
         let _ = lib.remove_refs(conn, Some(&file_ref), None);
         let _ = lib.remove_refs(conn, Some(expected_file_ref), None);
         return Err(Error::Other("保存先が一致しません".into()));
     }
+    // The probe stamp was taken before analysis, this one before storing: both must match the
+    // file as it is now, so metadata, thumbnail and stored bytes all come from the same file.
+    if probed? != stamp {
+        return Err(Error::Other("読み込み中にファイルが変更されました".into()));
+    }
+    stamp.verify(src)?;
     let thumb_ref = match &thumb {
         Some(bytes) => match lib.store_thumbnail(conn, id, bytes) {
             Ok(r) if r == expected_thumb_ref => Some(r),

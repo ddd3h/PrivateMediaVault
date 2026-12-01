@@ -209,3 +209,88 @@ fn converts_between_all_three_types() {
     let (items, _) = media::list(&bc, None, 10, 0).unwrap();
     assert!(back.read_all(&items[0].file_path).unwrap().starts_with(b"\x89PNG"));
 }
+
+fn read_blob(dir: &std::path::Path, mk: &vault_core::vaultdir::MasterKey, name: &str, chunk: usize) -> Vec<u8> {
+    let mut f = vault_core::vaultdir::BlobFile::open(dir, mk, name, chunk).unwrap();
+    let mut out = Vec::new();
+    f.read_to_end(&mut out).unwrap();
+    assert_eq!(out.len() as u64, f.len());
+    out
+}
+
+#[test]
+fn blob_written_by_v0_2_1_still_decrypts() {
+    // Sealed one chunk at a time by the v0.2.1 code on x86_64. Guards the on-disk format
+    // against changes in batching and in the ChaCha20 backend (e.g. NEON on Apple Silicon).
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/blob-v1");
+    let mk = zeroize::Zeroizing::new([7u8; 32]);
+    let expected: Vec<u8> = (0..10_000u32).map(|i| (i * 7 + 3) as u8).collect();
+    assert_eq!(read_blob(&dir, &mk, "fixture", 4096), expected);
+}
+
+#[test]
+fn parallel_sealing_round_trips_at_batch_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mk = zeroize::Zeroizing::new([9u8; 32]);
+    let chunk = 64;
+    for size in [0, 1, chunk - 1, chunk, chunk + 1, 7 * chunk, 8 * chunk, 8 * chunk + 1, 17 * chunk + 5, 40 * chunk] {
+        let data: Vec<u8> = (0..size).map(|i| (i * 13 + size) as u8).collect();
+        let name = format!("b{size}");
+        vault_core::vaultdir::put(dir.path(), &mk, &name, &mut &data[..], size as u64, chunk).unwrap();
+        assert_eq!(read_blob(dir.path(), &mk, &name, chunk), data, "size {size}");
+        let path = vault_core::vaultdir::blob_path(dir.path(), &name).unwrap();
+        let len = std::fs::metadata(path).unwrap().len();
+        assert_eq!(len, 32 + size.div_ceil(chunk).max(1) as u64 * 16 + size as u64, "size {size}");
+    }
+    // A source shorter than announced is rejected and leaves no blob behind.
+    let short = vec![1u8; 3 * chunk];
+    assert!(vault_core::vaultdir::put(dir.path(), &mk, "short", &mut &short[..], 20 * chunk as u64, chunk).is_err());
+    assert!(!vault_core::vaultdir::blob_path(dir.path(), "short").unwrap().exists());
+}
+
+/// Fake backend that is slow and tags each thumbnail with the source's file name.
+struct NamedThumbs;
+impl vault_core::thumbnail::VideoBackend for NamedThumbs {
+    fn probe(&self, path: &std::path::Path) -> vault_core::thumbnail::Probe {
+        let n = path.file_stem().unwrap().to_string_lossy().trim_start_matches("clip").parse::<i64>().unwrap();
+        vault_core::thumbnail::Probe { width: Some(n), height: Some(1), duration: Some(n as f64) }
+    }
+    fn thumbnail(&self, src: &std::path::Path) -> Option<Vec<u8>> {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let name = src.file_name().unwrap().to_string_lossy();
+        (!name.contains('3')).then(|| format!("\u{ff}\u{d8}{name}").into_bytes())
+    }
+}
+
+#[test]
+fn lookahead_analysis_matches_each_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::create_vault(&dir.path().join("V"), "pw").unwrap();
+    let conn = lib.open_connection().unwrap();
+    let mut files = Vec::new();
+    for n in 0..6 {
+        let p = dir.path().join(format!("clip{n}.mp4"));
+        std::fs::write(&p, vec![n as u8; 3000 + n * 1000]).unwrap();
+        files.push(p);
+    }
+    // A missing source fails alone; the others keep their own metadata.
+    files.insert(2, dir.path().join("clip9.mp4"));
+    let mut seen = Vec::new();
+    let res = media::import_files(&conn, &lib, &NamedThumbs, &files, &ImportOptions::default(), &mut |p| {
+        seen.push(p.filename)
+    });
+    assert_eq!(res.imported.len(), 6, "{:?}", res.failures);
+    assert_eq!(res.failed, vec!["clip9.mp4".to_string()]);
+    assert_eq!(seen.len(), 7);
+    for id in &res.imported {
+        let item = media::get(&conn, id).unwrap().unwrap();
+        let n: i64 = item.original_filename.trim_start_matches("clip").trim_end_matches(".mp4").parse().unwrap();
+        assert_eq!(item.width, Some(n));
+        assert_eq!(item.file_size, 3000 + n * 1000);
+        assert_eq!(lib.read_all(&item.file_path).unwrap(), vec![n as u8; (3000 + n * 1000) as usize]);
+        match item.thumbnail_path.as_deref() {
+            Some(t) => assert_eq!(lib.read_all(t).unwrap(), format!("\u{ff}\u{d8}{}", item.original_filename).into_bytes()),
+            None => assert_eq!(n, 3),
+        }
+    }
+}

@@ -11,8 +11,9 @@ pub struct Probe {
 }
 
 /// Video metadata + frame grab. Implemented by libvlc in `vault-player`;
-/// core stays free of native video dependencies.
-pub trait VideoBackend {
+/// core stays free of native video dependencies. `Sync` because import analyses the
+/// next files on a helper thread.
+pub trait VideoBackend: Sync {
     fn probe(&self, path: &Path) -> Probe;
     /// JPEG bytes (width 320) of a representative frame.
     fn thumbnail(&self, src: &Path) -> Option<Vec<u8>>;

@@ -1,0 +1,6 @@
+# chacha20 0.9 uses its portable backend on ARM unless this cfg is set. The NEON backend
+# speeds up encryption for encrypted-folder libraries on Apple Silicon. The output is
+# identical (see tests/vaultdir.rs: blob_written_by_v0_2_1_still_decrypts).
+# Note: a RUSTFLAGS environment variable replaces these flags.
+[target.aarch64-apple-darwin]
+rustflags = ["--cfg", "chacha20_force_neon"]
