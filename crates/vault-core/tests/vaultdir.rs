@@ -150,6 +150,34 @@ fn converts_single_file_library_to_folder_library() {
 }
 
 #[test]
+fn interrupted_vault_import_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("v");
+    let lib = Library::create_vault(&root, "pw").unwrap();
+    let conn = lib.open_connection().unwrap();
+    let src = png(dir.path(), "resume.png", 30, 20);
+    let queued = media::enqueue_imports(&conn, &lib, &[src.clone()], &ImportOptions::default()).unwrap();
+    let id = queued.ids[0].clone();
+
+    lib.store_media(&conn, &id, &src, MediaType::Image).unwrap();
+    conn.execute("UPDATE import_queue SET status = 'importing' WHERE id = ?1", [id.as_str()]).unwrap();
+    lib.recover(&conn).unwrap();
+    // The complete blob is still referenced by the queue, so recovery keeps it.
+    assert!(all_files(&root.join("blobs")).iter().any(|f| f.file_name().unwrap().to_string_lossy() == format!("{id}.bin")));
+
+    let ids = media::resume_imports(&conn, &lib).unwrap();
+    assert_eq!(ids, vec![id.clone()]);
+    assert!(!all_files(&root.join("blobs")).iter().any(|f| f.file_name().unwrap().to_string_lossy() == format!("{id}.bin")));
+
+    let res = media::run_import_queue(&conn, &lib, &NoVideo, &ids, &mut |_| {});
+    assert_eq!(res.imported, vec![id.clone()], "{:?}", res.failures);
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 1);
+    assert!(lib.read_all(&format!("pmv:{id}")).unwrap().starts_with(b"\x89PNG"));
+    let queue: i64 = conn.query_row("SELECT COUNT(*) FROM import_queue", [], |r| r.get(0)).unwrap();
+    assert_eq!(queue, 0);
+}
+
+#[test]
 fn converts_between_all_three_types() {
     let dir = tempfile::tempdir().unwrap();
     let file = Library::create_container(&dir.path().join("a.pmvault"), "pw").unwrap();

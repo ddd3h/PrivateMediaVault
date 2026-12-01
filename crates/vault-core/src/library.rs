@@ -12,8 +12,18 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use walkdir::WalkDir;
 use zeroize::Zeroizing;
+
+/// SQLCipher's `cipher_default_page_size` is process-global, not per connection. Conversions
+/// change it briefly before `ATTACH`; this lock keeps any other SQLCipher connection from
+/// being opened with the wrong page size during that window.
+static SQLCIPHER_OPEN: Mutex<()> = Mutex::new(());
+
+pub(crate) fn sqlcipher_lock() -> MutexGuard<'static, ()> {
+    SQLCIPHER_OPEN.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub const CHUNK: usize = 1 << 20;
 pub const EXTENSION: &str = "pmvault";
@@ -92,11 +102,15 @@ impl Library {
             return Err(Error::Other("同名のファイルが既に存在します".into()));
         }
         let key = passphrase(password);
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
-        unlock_connection(&conn, &key)?;
+        let conn = {
+            let _guard = sqlcipher_lock();
+            let conn = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )?;
+            unlock_connection(&conn, &key)?;
+            conn
+        };
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
         db::apply_pragmas(&conn)?;
         db::ensure_schema(&conn)?;
@@ -130,11 +144,15 @@ impl Library {
     pub fn create_vault(dir: &Path, password: &str) -> Result<Self> {
         let mk = vaultdir::create(dir, password)?;
         let db = vaultdir::db_key(&mk);
-        let conn = Connection::open_with_flags(
-            dir.join(vaultdir::DB_FILE),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
-        conn.pragma_update(None, "key", &*db)?;
+        let conn = {
+            let _guard = sqlcipher_lock();
+            let conn = Connection::open_with_flags(
+                dir.join(vaultdir::DB_FILE),
+                OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            )?;
+            conn.pragma_update(None, "key", &*db)?;
+            conn
+        };
         db::apply_pragmas(&conn)?;
         db::ensure_schema(&conn)?;
         conn.execute_batch(&format!("PRAGMA user_version = {}", migrate::SCHEMA_VERSION))?;
@@ -179,6 +197,26 @@ impl Library {
         self.container_path().or_else(|| self.vault_dir())
     }
 
+    /// Deterministic destination for a media blob. Used by the import queue so an
+    /// interrupted write can be found and removed even when the process died.
+    pub fn media_ref(&self, id: &str, kind: MediaType, ext: &str) -> String {
+        match &*self.kind {
+            Kind::Folder(paths) => {
+                let suffix = if ext.is_empty() { String::new() } else { format!(".{ext}") };
+                paths.media_dir().join(kind.as_str()).join(format!("{id}{suffix}")).to_string_lossy().into_owned()
+            }
+            _ => format!("{REF_PREFIX}{id}"),
+        }
+    }
+
+    /// Deterministic destination for a thumbnail, matching `store_thumbnail`.
+    pub fn thumb_ref(&self, id: &str) -> String {
+        match &*self.kind {
+            Kind::Folder(paths) => paths.thumbnail_for(id).to_string_lossy().into_owned(),
+            _ => format!("{REF_PREFIX}{id}.thumb"),
+        }
+    }
+
     /// `KEY` clause to ATTACH this encrypted library's database from another connection.
     pub fn attach_sql(&self) -> Option<(String, String, Vec<(&'static str, String)>)> {
         match &*self.kind {
@@ -213,17 +251,25 @@ impl Library {
         match &*self.kind {
             Kind::Folder(paths) => db::open_connection(paths),
             Kind::Vault { dir, db, .. } => {
-                let conn = Connection::open_with_flags(dir.join(vaultdir::DB_FILE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                conn.pragma_update(None, "key", &**db)?;
-                verify_key(&conn)?;
+                let conn = {
+                    let _guard = sqlcipher_lock();
+                    let conn = Connection::open_with_flags(dir.join(vaultdir::DB_FILE), OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                    conn.pragma_update(None, "key", &**db)?;
+                    verify_key(&conn)?;
+                    conn
+                };
                 db::apply_pragmas(&conn)?;
                 db::ensure_schema(&conn)?;
                 Ok(conn)
             }
             Kind::Container { path, key } => {
-                let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-                unlock_connection(&conn, key)?;
-                verify_key(&conn)?;
+                let conn = {
+                    let _guard = sqlcipher_lock();
+                    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                    unlock_connection(&conn, key)?;
+                    verify_key(&conn)?;
+                    conn
+                };
                 db::apply_pragmas(&conn)?;
                 db::ensure_schema(&conn)?;
                 conn.execute_batch(CONTAINER_SCHEMA)?;
@@ -232,13 +278,14 @@ impl Library {
         }
     }
 
-    /// Drop half-written blobs left by a crash. Call once at unlock, never while importing.
+    /// Drop half-written blobs and temp files left by a crash. Call once at unlock, never while importing.
     pub fn recover(&self, conn: &Connection) -> Result<()> {
         if let Kind::Vault { dir, .. } = &*self.kind {
             vaultdir::clean_temp(dir);
             return Ok(());
         }
-        if !self.is_container() {
+        if let Kind::Folder(paths) = &*self.kind {
+            clean_folder_temp(paths);
             return Ok(());
         }
         let ids: Vec<String> = {
@@ -249,6 +296,16 @@ impl Library {
         for id in ids {
             self.drop_blob(conn, &id)?;
         }
+        // A crash between "blob complete" and "media row committed" leaves a complete blob.
+        // Keep anything referenced by media or by the durable import queue.
+        let orphan = "SELECT b.id FROM blobs b WHERE b.complete = 1
+            AND b.id NOT IN (SELECT substr(m.file_path, 5) FROM media m WHERE m.file_path LIKE 'pmv:%')
+            AND b.id NOT IN (SELECT substr(m.thumbnail_path, 5) FROM media m WHERE m.thumbnail_path LIKE 'pmv:%')
+            AND b.id NOT IN (SELECT substr(q.file_ref, 5) FROM import_queue q WHERE q.file_ref LIKE 'pmv:%')
+            AND b.id NOT IN (SELECT substr(q.thumb_ref, 5) FROM import_queue q WHERE q.thumb_ref LIKE 'pmv:%')";
+        conn.execute(&format!("DELETE FROM blob_chunks WHERE blob_id IN ({orphan})"), [])?;
+        conn.execute(&format!("DELETE FROM blobs WHERE complete = 1 AND id IN ({orphan})"), [])?;
+        let _ = conn.execute_batch("PRAGMA incremental_vacuum");
         Ok(())
     }
 
@@ -257,13 +314,11 @@ impl Library {
     /// Store a media file. Returns the reference to save in `media.file_path`.
     pub fn store_media(&self, conn: &Connection, id: &str, src: &Path, kind: MediaType) -> Result<String> {
         match &*self.kind {
-            Kind::Folder(paths) => {
-                let dir = paths.media_dir().join(kind.as_str());
-                std::fs::create_dir_all(&dir)?;
-                let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                let dst = dir.join(format!("{}{}", uuid::Uuid::new_v4(), ext));
-                std::fs::copy(src, &dst)?;
-                Ok(dst.to_string_lossy().into_owned())
+            Kind::Folder(_) => {
+                let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                let r = self.media_ref(id, kind, &ext);
+                atomic_copy(src, Path::new(&r))?;
+                Ok(r)
             }
             Kind::Container { .. } => {
                 self.put_blob_from_file(conn, id, src)?;
@@ -290,14 +345,10 @@ impl Library {
                 self.put_blob(conn, id, src)?;
                 Ok(format!("{REF_PREFIX}{id}"))
             }
-            Kind::Folder(paths) => {
-                let dir = paths.media_dir().join(kind.as_str());
-                std::fs::create_dir_all(&dir)?;
-                let ext = if ext.is_empty() { String::new() } else { format!(".{ext}") };
-                let dst = dir.join(format!("{}{}", uuid::Uuid::new_v4(), ext));
-                let mut out = File::create(&dst)?;
-                io::copy(src, &mut out)?;
-                Ok(dst.to_string_lossy().into_owned())
+            Kind::Folder(_) => {
+                let r = self.media_ref(id, kind, ext);
+                atomic_write_from(src, Path::new(&r))?;
+                Ok(r)
             }
         }
     }
@@ -305,9 +356,8 @@ impl Library {
     pub fn store_thumbnail(&self, conn: &Connection, id: &str, jpeg: &[u8]) -> Result<String> {
         match &*self.kind {
             Kind::Folder(paths) => {
-                std::fs::create_dir_all(paths.thumbnails_dir())?;
                 let dst = paths.thumbnail_for(id);
-                std::fs::write(&dst, jpeg)?;
+                atomic_write(&dst, jpeg)?;
                 Ok(dst.to_string_lossy().into_owned())
             }
             Kind::Vault { dir, mk, .. } => {
@@ -317,9 +367,7 @@ impl Library {
             }
             Kind::Container { .. } => {
                 let blob = format!("{id}.thumb");
-                self.drop_blob(conn, &blob)?;
-                conn.execute("INSERT INTO blobs (id, size, complete) VALUES (?1, ?2, 1)", params![blob, jpeg.len() as i64])?;
-                conn.execute("INSERT INTO blob_chunks (blob_id, idx, data) VALUES (?1, 0, ?2)", params![blob, jpeg])?;
+                self.put_blob(conn, &blob, &mut &jpeg[..])?;
                 Ok(format!("{REF_PREFIX}{blob}"))
             }
         }
@@ -378,26 +426,32 @@ impl Library {
 
     /// Remove a media file and its thumbnail (best effort for folders).
     pub fn delete(&self, conn: &Connection, file_ref: &str, thumb_ref: Option<&str>) -> Result<()> {
+        self.remove_refs(conn, Some(file_ref), thumb_ref)
+    }
+
+    /// Remove stored files without touching the media table (import rollback / recovery).
+    pub fn remove_refs(&self, conn: &Connection, file_ref: Option<&str>, thumb_ref: Option<&str>) -> Result<()> {
         match &*self.kind {
             Kind::Folder(_) => {
-                let _ = std::fs::remove_file(file_ref);
-                if let Some(t) = thumb_ref {
-                    let _ = std::fs::remove_file(t.split('?').next().unwrap_or(t));
+                for r in [file_ref, thumb_ref].into_iter().flatten() {
+                    let p = r.split('?').next().unwrap_or(r);
+                    if !p.is_empty() {
+                        let _ = std::fs::remove_file(p);
+                    }
                 }
             }
             Kind::Vault { dir, .. } => {
-                for r in [Some(file_ref), thumb_ref].into_iter().flatten() {
+                for r in [file_ref, thumb_ref].into_iter().flatten() {
                     if let Some(name) = r.strip_prefix(REF_PREFIX) {
                         vaultdir::remove(dir, name);
                     }
                 }
             }
             Kind::Container { .. } => {
-                if let Some(id) = file_ref.strip_prefix(REF_PREFIX) {
-                    self.drop_blob(conn, id)?;
-                }
-                if let Some(id) = thumb_ref.and_then(|t| t.strip_prefix(REF_PREFIX)) {
-                    self.drop_blob(conn, id)?;
+                for r in [file_ref, thumb_ref].into_iter().flatten() {
+                    if let Some(id) = r.strip_prefix(REF_PREFIX) {
+                        self.drop_blob(conn, id)?;
+                    }
                 }
                 // Hand freed pages back so the file actually shrinks.
                 let _ = conn.execute_batch("PRAGMA incremental_vacuum");
@@ -505,6 +559,63 @@ fn read_full(f: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// Write a sibling temp file, fsync it, then rename into place. A crash leaves either the
+/// old file or the complete new one, plus (at worst) a temp file that `recover` removes.
+fn atomic_write_from(src: &mut dyn Read, dst: &Path) -> Result<()> {
+    let parent = dst.parent().ok_or_else(|| Error::Other("保存先が不正です".into()))?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".{}.pmv-tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<()> {
+        let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        io::copy(src, &mut out)?;
+        out.sync_all()?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            if let Err(e) = std::fs::rename(&tmp, dst) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            sync_dir(parent);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}
+
+fn atomic_copy(src: &Path, dst: &Path) -> Result<()> {
+    let mut f = File::open(src)?;
+    atomic_write_from(&mut f, dst)
+}
+
+fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_from(&mut &bytes[..], dst)
+}
+
+fn sync_dir(dir: &Path) {
+    // Makes the rename durable on power loss. Not supported everywhere; best effort.
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Remove temp files left by an interrupted folder-library import.
+fn clean_folder_temp(paths: &VaultPaths) {
+    for root in [paths.media_dir(), paths.thumbnails_dir()] {
+        for entry in WalkDir::new(root).into_iter().filter_map(|e| e.ok()) {
+            if entry.file_type().is_file()
+                && entry.path().extension().is_some_and(|e| e == "pmv-tmp")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 struct FileReader {

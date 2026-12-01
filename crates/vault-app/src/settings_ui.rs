@@ -181,6 +181,18 @@ pub fn show(app: &mut App, ctx: &Context) {
                     }
                 });
                 ui.add_space(8.0);
+                if let Some(updater) = &app.updater {
+                    section(ui, "アップデート", |ui| {
+                        let mut automatic = updater.automatic();
+                        if ui.checkbox(&mut automatic, "新しいバージョンを自動でダウンロード・更新する").changed() {
+                            updater.set_automatic(automatic);
+                        }
+                        ui.label(theme::muted(ui, "起動時と1時間ごとに確認し、アプリ終了時に更新します。").size(12.0));
+                        if ui.add_enabled(updater.can_check(), egui::Button::new("アップデートを確認…")).clicked() {
+                            updater.check();
+                        }
+                    });
+                }
                 ui.label(theme::muted(ui, format!("Private Media Vault {}", env!("CARGO_PKG_VERSION"))).size(11.0));
             });
         });
@@ -192,7 +204,9 @@ pub fn show(app: &mut App, ctx: &Context) {
             Act::Theme => app.toggle_theme(ctx),
             Act::Remember(on) => app.set_remember(on),
             Act::Optimize => {
-                if let Some(conn) = &app.conn {
+                if app.import_job.is_some() {
+                    app.status = "インポート中は最適化できません".into();
+                } else if let Some(conn) = &app.conn {
                     app.status = match lib.optimize(conn) {
                         Ok(_) => "空き領域を回収しました".into(),
                         Err(e) => format!("失敗しました: {e}"),
@@ -202,7 +216,9 @@ pub fn show(app: &mut App, ctx: &Context) {
             Act::OpenOther(folder) => match unlock::detect(folder) {
                 Ok(None) => {}
                 Ok(Some(found)) => {
-                    app.lock(ctx);
+                    if !app.lock(ctx) {
+                        continue;
+                    }
                     match found {
                         unlock::Found::Password(path) => app.unlock.mode = unlock::Mode::Password { path },
                         unlock::Found::Plain(dir) => {
@@ -217,7 +233,9 @@ pub fn show(app: &mut App, ctx: &Context) {
             Act::CreateNew => {
                 let format = app.settings_ui.open_format;
                 if let Some(path) = unlock::pick_new_library(format) {
-                    app.lock(ctx);
+                    if !app.lock(ctx) {
+                        continue;
+                    }
                     unlock::begin_create(app, path, None, format);
                 }
             }

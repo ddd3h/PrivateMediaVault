@@ -64,6 +64,10 @@ pub fn start_migrate_to_new(app: &mut App, old_root: PathBuf, new_path: PathBuf,
 
 /// Convert the open library into a new one of `format` (the old one is left as it is).
 pub fn start_convert(app: &mut App, new_path: PathBuf, password: String, format: Format) {
+    if app.import_job.is_some() {
+        app.status = "インポート中は変換できません".into();
+        return;
+    }
     let Some(src) = app.library.clone() else { return };
     spawn(app, "別の方式へ変換しています…", None, move |progress| {
         let lib = format.create(&new_path, &password)?;
@@ -74,6 +78,10 @@ pub fn start_convert(app: &mut App, new_path: PathBuf, password: String, format:
 
 /// Copy a v0.1.0 library into the library that is currently open.
 pub fn start_import_legacy(app: &mut App, old_root: PathBuf) {
+    if app.import_job.is_some() {
+        app.status = "インポート中は旧ライブラリを取り込めません".into();
+        return;
+    }
     let Some(lib) = app.library.clone() else { return };
     spawn(app, "旧ライブラリを取り込んでいます…", None, move |progress| {
         let stats = migrate_folder_to_container(&VaultPaths::new(old_root), &lib, progress)
@@ -83,6 +91,10 @@ pub fn start_import_legacy(app: &mut App, old_root: PathBuf) {
 }
 
 pub fn start_change_password(app: &mut App, new_password: String) {
+    if app.import_job.is_some() {
+        app.status = "インポート中はパスワードを変更できません".into();
+        return;
+    }
     let Some(lib) = app.library.clone() else { return };
     // Rekeying a single file needs it to itself: release every other handle first.
     app.player = None;

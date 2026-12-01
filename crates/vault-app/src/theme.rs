@@ -174,6 +174,71 @@ pub fn sidebar_item(ui: &mut Ui, label: &str, count: Option<i64>, active: bool) 
     resp
 }
 
+/// The same artwork as the macOS bundle icon (`resources/icon.icns`), so the mark shown
+/// inside the app can never drift from the one shown in the Dock / app switcher.
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../resources/icon.iconset/icon_256x256.png");
+
+const LOGO_TEXTURE: egui::TextureOptions = egui::TextureOptions {
+    magnification: egui::TextureFilter::Linear,
+    minification: egui::TextureFilter::Linear,
+    wrap_mode: egui::TextureWrapMode::ClampToEdge,
+    mipmap_mode: Some(egui::TextureFilter::Linear),
+};
+
+fn load_app_icon() -> Option<image::RgbaImage> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[3] > 8 {
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x + 1);
+            y1 = y1.max(y + 1);
+        }
+    }
+    // Trim the transparent macOS icon margin so the rounded square fills the UI slot.
+    if x0 < x1 && y0 < y1 && (x0 > 0 || y0 > 0 || x1 < w || y1 < h) {
+        Some(image::imageops::crop_imm(&img, x0, y0, x1 - x0, y1 - y0).to_image())
+    } else {
+        Some(img)
+    }
+}
+
+/// Window icon for platforms where the app is not launched from a `.app` bundle.
+pub fn window_icon() -> Option<egui::IconData> {
+    let img = load_app_icon()?;
+    Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
+}
+
+/// In-app brand mark, loaded once from the bundled app icon.
+pub struct Branding {
+    logo: Option<egui::TextureHandle>,
+}
+
+impl Branding {
+    pub fn new(ctx: &Context) -> Self {
+        let logo = load_app_icon().map(|img| {
+            let size = [img.width() as usize, img.height() as usize];
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            ctx.load_texture("app-logo", image, LOGO_TEXTURE)
+        });
+        Self { logo }
+    }
+
+    /// Draw the app icon; falls back to the old vector lock if decoding ever fails.
+    pub fn show(&self, ui: &mut Ui, size: f32) {
+        if let Some(tex) = &self.logo {
+            ui.add(egui::Image::new((tex.id(), Vec2::splat(size))));
+        } else {
+            let p = palette(ui.ctx());
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+            ui.painter().rect_filled(r, size * 0.28, p.accent);
+            draw_lock(ui.painter(), r.center(), size * 0.56, Color32::WHITE);
+        }
+    }
+}
+
 /// Padlock drawn with shapes (no dependency on emoji fonts).
 pub fn draw_lock(painter: &egui::Painter, center: egui::Pos2, size: f32, color: Color32) {
     let body = egui::Rect::from_center_size(center + Vec2::new(0.0, size * 0.12), Vec2::new(size * 0.7, size * 0.52));

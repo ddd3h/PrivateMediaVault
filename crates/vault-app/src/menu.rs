@@ -5,10 +5,17 @@ use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use std::sync::mpsc::{channel, Receiver};
 
 const SETTINGS_ID: &str = "settings";
+const UPDATES_ID: &str = "check-updates";
+
+pub enum Action {
+    Settings,
+    CheckUpdates,
+}
 
 pub struct AppMenu {
     _menu: Menu,
     rx: Receiver<String>,
+    updates: MenuItem,
 }
 
 impl AppMenu {
@@ -23,8 +30,10 @@ impl AppMenu {
             Some(Accelerator::new(Some(Modifiers::META), Code::Comma)),
         );
         let sep = || PredefinedMenuItem::separator();
+        let updates = MenuItem::with_id(UPDATES_ID, "アップデートを確認…", false, None);
         let _ = app.append_items(&[
             &PredefinedMenuItem::about(None, None),
+            &updates,
             &sep(),
             &settings,
             &sep(),
@@ -46,15 +55,18 @@ impl AppMenu {
             let _ = tx.send(e.id.0.clone());
             ctx.request_repaint();
         }));
-        Self { _menu: menu, rx }
+        Self { _menu: menu, rx, updates }
     }
 
-    /// True once per click on "設定…".
-    pub fn settings_requested(&self) -> bool {
-        let mut hit = false;
-        while let Ok(id) = self.rx.try_recv() {
-            hit |= id == SETTINGS_ID;
-        }
-        hit
+    pub fn set_updates_enabled(&self, enabled: bool) {
+        self.updates.set_enabled(enabled);
+    }
+
+    pub fn actions(&self) -> Vec<Action> {
+        self.rx.try_iter().filter_map(|id| match id.as_str() {
+            SETTINGS_ID => Some(Action::Settings),
+            UPDATES_ID => Some(Action::CheckUpdates),
+            _ => None,
+        }).collect()
     }
 }

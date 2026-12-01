@@ -49,15 +49,21 @@ pub fn migrate_folder_to_container(
 pub fn convert_library(src: &Library, new: &Library, progress: &mut dyn FnMut(usize, usize)) -> Result<MigrationStats> {
     let (path, key, pragmas) = src.attach_sql().ok_or_else(|| Error::Other("変換元は暗号化ライブラリではありません".into()))?;
     let conn = new.open_connection()?;
-    // The source's page size must be known before ATTACH reads it.
+    // The source's page size must be known before ATTACH reads it. SQLCipher's default
+    // page size is process-global, so hold the open-lock while changing and restoring it.
     let page = pragmas.iter().find(|(k, _)| *k == "cipher_page_size").map(|(_, v)| v.clone());
-    if let Some(p) = &page {
-        conn.pragma_update(None, "cipher_default_page_size", p)?;
-    }
-    conn.execute("ATTACH DATABASE ?1 AS old KEY ?2", params![path, key])?;
-    if page.is_some() {
-        conn.pragma_update(None, "cipher_default_page_size", 4096)?;
-    }
+    let attached = {
+        let _guard = crate::library::sqlcipher_lock();
+        if let Some(p) = &page {
+            conn.pragma_update(None, "cipher_default_page_size", p)?;
+        }
+        let attached = conn.execute("ATTACH DATABASE ?1 AS old KEY ?2", params![path, key]).map_err(Error::from);
+        if page.is_some() {
+            let _ = conn.pragma_update(None, "cipher_default_page_size", "4096");
+        }
+        attached
+    };
+    attached?;
     let stats = copy_all(
         &conn,
         new,

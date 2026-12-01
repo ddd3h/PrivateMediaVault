@@ -218,7 +218,15 @@ pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64
     })();
     match result {
         Ok(()) => {
-            fs::rename(&tmp, &path)?;
+            if let Err(e) = fs::rename(&tmp, &path) {
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+            if let Some(parent) = path.parent() {
+                if let Ok(d) = File::open(parent) {
+                    let _ = d.sync_all();
+                }
+            }
             Ok(())
         }
         Err(e) => {

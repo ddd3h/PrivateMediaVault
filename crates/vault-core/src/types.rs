@@ -61,7 +61,8 @@ pub struct Tag {
     pub usage_count: i64,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ImportOptions {
     pub title: Option<String>,
     pub category_id: Option<String>,
@@ -79,10 +80,25 @@ pub struct ImportProgress {
     pub filename: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ImportFailure {
+    pub filename: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ImportResult {
     pub imported: Vec<String>,
     pub failed: Vec<String>,
+    /// Same entries as `failed`, plus the reason shown in the status bar.
+    pub failures: Vec<ImportFailure>,
+}
+
+/// Items accepted into the durable import queue, plus files rejected before queueing.
+#[derive(Debug, Clone, Default)]
+pub struct QueuedImports {
+    pub ids: Vec<String>,
+    pub failures: Vec<ImportFailure>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -1,0 +1,52 @@
+name: macOS release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: macos-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: macos-15
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      SPARKLE_PUBLIC_ED_KEY: ${{ vars.SPARKLE_PUBLIC_ED_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate signing configuration
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: swift scripts/validate-update-key.swift
+      - name: Fetch verified Sparkle SDK
+        run: bash scripts/download-sparkle.sh
+      - name: Test and build
+        run: |
+          test "$(uname -m)" = arm64
+          python3 -m unittest discover -s scripts/tests
+          cargo test --workspace --locked
+          cargo build --release -p vault-app --locked
+      - name: Package and sign updates
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: python3 scripts/package-macos.py --sparkle-dir target/sparkle
+      - name: Attach downloads and update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist-release/*/*.zip dist-release/*/*.dmg --clobber
+          gh release upload "$RELEASE_TAG" dist-release/*/appcast.xml --clobber

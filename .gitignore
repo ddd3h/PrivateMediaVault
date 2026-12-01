@@ -11,3 +11,5 @@ resources/bin/ffprobe
 target/
 Cargo.lock.bak
 dist-release/
+__pycache__/
+.serena/

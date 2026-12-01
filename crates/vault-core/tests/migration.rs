@@ -65,6 +65,8 @@ fn import_roundtrip_and_rollback_compat() {
         &mut |_| {},
     );
     assert_eq!((res.imported.len(), res.failed.len()), (1, 1));
+    assert_eq!(res.failures.len(), 1);
+    assert!(!res.failures[0].reason.is_empty());
     let item = media::get(&conn, &res.imported[0]).unwrap().unwrap();
     assert_eq!((item.width, item.height, item.favorite), (Some(64), Some(32), true));
     assert!(std::path::Path::new(item.thumbnail_path.as_ref().unwrap()).exists());
@@ -77,4 +79,82 @@ fn import_roundtrip_and_rollback_compat() {
     assert!(media::get(&conn, &item.id).unwrap().is_none());
     let (_, total) = media::list(&conn, None, 50, 0).unwrap();
     assert_eq!(total, 0);
+}
+
+#[test]
+fn interrupted_folder_import_resumes_from_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let paths = VaultPaths::new(&vault);
+    migrate::migrate(&paths).unwrap();
+    let lib = Library::folder(paths);
+    let conn = lib.open_connection().unwrap();
+
+    let src = dir.path().join("holiday.png");
+    image::RgbImage::new(40, 30).save(&src).unwrap();
+    let opts = ImportOptions { tags: vec!["trip".into()], ..Default::default() };
+    let queued = media::enqueue_imports(&conn, &lib, &[src], &opts).unwrap();
+    assert_eq!(queued.ids.len(), 1);
+    let id = queued.ids[0].clone();
+
+    // Simulate a crash after the file write but before the media row commit.
+    let file_ref: String = conn
+        .query_row("SELECT file_ref FROM import_queue WHERE id = ?1", [&id], |r| r.get(0))
+        .unwrap();
+    let path = std::path::Path::new(&file_ref);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"half-written").unwrap();
+    conn.execute("UPDATE import_queue SET status = 'importing' WHERE id = ?1", [&id]).unwrap();
+
+    lib.recover(&conn).unwrap();
+    let ids = media::resume_imports(&conn, &lib).unwrap();
+    assert_eq!(ids, vec![id.clone()]);
+    assert!(!path.exists(), "partial file was not removed");
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 0);
+
+    let res = media::run_import_queue(&conn, &lib, &NoVideo, &ids, &mut |_| {});
+    assert_eq!(res.imported, vec![id.clone()], "{:?}", res.failures);
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 1);
+    assert_eq!(media::get(&conn, &id).unwrap().unwrap().tags, vec!["trip".to_string()]);
+    let queue: i64 = conn.query_row("SELECT COUNT(*) FROM import_queue", [], |r| r.get(0)).unwrap();
+    assert_eq!(queue, 0);
+}
+
+#[test]
+fn failed_import_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(&vault).unwrap();
+    let paths = VaultPaths::new(&vault);
+    migrate::migrate(&paths).unwrap();
+    let lib = Library::folder(paths);
+    let conn = lib.open_connection().unwrap();
+
+    let src = dir.path().join("gone.png");
+    image::RgbImage::new(20, 20).save(&src).unwrap();
+    let queued = media::enqueue_imports(&conn, &lib, &[src.clone()], &ImportOptions::default()).unwrap();
+    let file_ref: String = conn
+        .query_row("SELECT file_ref FROM import_queue WHERE id = ?1", [&queued.ids[0]], |r| r.get(0))
+        .unwrap();
+    std::fs::create_dir_all(std::path::Path::new(&file_ref).parent().unwrap()).unwrap();
+    std::fs::write(&file_ref, b"partial").unwrap();
+    std::fs::remove_file(&src).unwrap();
+
+    let res = media::run_import_queue(&conn, &lib, &NoVideo, &queued.ids, &mut |_| {});
+    assert_eq!(res.imported.len(), 0);
+    assert_eq!(res.failures.len(), 1);
+    assert!(!res.failures[0].reason.is_empty());
+    assert!(!std::path::Path::new(&file_ref).exists());
+    assert_eq!(media::failed_import_count(&conn).unwrap(), 1);
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 0);
+
+    // The cause is fixed (the source is back): retry the same queue entry.
+    image::RgbImage::new(20, 20).save(&src).unwrap();
+    let ids = media::retry_failed_imports(&conn, &lib).unwrap();
+    assert_eq!(ids, queued.ids);
+    let res = media::run_import_queue(&conn, &lib, &NoVideo, &ids, &mut |_| {});
+    assert_eq!(res.imported, ids);
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 1);
+    assert_eq!(media::failed_import_count(&conn).unwrap(), 0);
 }

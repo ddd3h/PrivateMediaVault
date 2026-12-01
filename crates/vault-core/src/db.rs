@@ -40,6 +40,18 @@ CREATE TABLE IF NOT EXISTS media_tags (
   tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
   PRIMARY KEY (media_id, tag_id)
 );
+-- Durable import queue. A row exists from before the media file is written until the
+-- media row and its tags are committed, so an interrupted import can be resumed.
+CREATE TABLE IF NOT EXISTS import_queue (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  options TEXT NOT NULL,
+  file_ref TEXT NOT NULL,
+  thumb_ref TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 "#;
 
 const INDEXES: &str = r#"
@@ -50,6 +62,7 @@ CREATE INDEX IF NOT EXISTS idx_media_rating ON media(rating);
 CREATE INDEX IF NOT EXISTS idx_media_captured_at ON media(captured_at);
 CREATE INDEX IF NOT EXISTS idx_media_tags_media ON media_tags(media_id);
 CREATE INDEX IF NOT EXISTS idx_media_tags_tag ON media_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_import_queue_status ON import_queue(status);
 "#;
 
 const FTS: &str = r#"

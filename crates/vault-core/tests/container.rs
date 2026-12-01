@@ -129,3 +129,55 @@ fn password_change_reencrypts() {
     Library::open_container(&file, "new").unwrap();
     let _ = lib2;
 }
+
+#[test]
+fn recover_drops_incomplete_and_orphan_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::create_container(&dir.path().join("lib.pmvault"), "pw").unwrap();
+    let conn = lib.open_connection().unwrap();
+    for (id, complete) in [("half", 0), ("orphan", 1)] {
+        conn.execute(
+            "INSERT INTO blobs (id, size, complete) VALUES (?1, 3, ?2)",
+            rusqlite::params![id, complete],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO blob_chunks (blob_id, idx, data) VALUES (?1, 0, x'010203')",
+            [id],
+        )
+        .unwrap();
+    }
+    lib.recover(&conn).unwrap();
+    let blobs: i64 = conn.query_row("SELECT COUNT(*) FROM blobs", [], |r| r.get(0)).unwrap();
+    let chunks: i64 = conn.query_row("SELECT COUNT(*) FROM blob_chunks", [], |r| r.get(0)).unwrap();
+    assert_eq!((blobs, chunks), (0, 0));
+}
+
+#[test]
+fn interrupted_container_import_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let lib = Library::create_container(&dir.path().join("lib.pmvault"), "pw").unwrap();
+    let conn = lib.open_connection().unwrap();
+    let src = png(dir.path(), "resume.png", 30, 20);
+    let queued = media::enqueue_imports(&conn, &lib, &[src.clone()], &ImportOptions::default()).unwrap();
+    let id = queued.ids[0].clone();
+
+    // Simulate a crash after the blob was completely written but before the media row.
+    lib.store_media(&conn, &id, &src, vault_core::MediaType::Image).unwrap();
+    conn.execute("UPDATE import_queue SET status = 'importing' WHERE id = ?1", [id.as_str()]).unwrap();
+    lib.recover(&conn).unwrap();
+    // The queue still references the complete blob, so recovery must not garbage-collect it.
+    let blobs: i64 = conn.query_row("SELECT COUNT(*) FROM blobs WHERE id = ?1", [id.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(blobs, 1);
+
+    let ids = media::resume_imports(&conn, &lib).unwrap();
+    assert_eq!(ids, vec![id.clone()]);
+    let blobs: i64 = conn.query_row("SELECT COUNT(*) FROM blobs WHERE id = ?1", [id.as_str()], |r| r.get(0)).unwrap();
+    assert_eq!(blobs, 0);
+
+    let res = media::run_import_queue(&conn, &lib, &NoVideo, &ids, &mut |_| {});
+    assert_eq!(res.imported, vec![id.clone()], "{:?}", res.failures);
+    assert_eq!(media::list(&conn, None, 10, 0).unwrap().1, 1);
+    let queue: i64 = conn.query_row("SELECT COUNT(*) FROM import_queue", [], |r| r.get(0)).unwrap();
+    assert_eq!(queue, 0);
+}

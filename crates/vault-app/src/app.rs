@@ -1,5 +1,5 @@
 use crate::thumbs::Thumbs;
-use crate::{busy, dialogs, home, player_view, settings_ui, unlock, viewer};
+use crate::{busy, dialogs, home, player_view, settings_ui, theme, unlock, viewer};
 use egui::Context;
 use rusqlite::Connection;
 use std::collections::HashSet;
@@ -8,8 +8,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use vault_core::thumbnail::{NoVideo, VideoBackend};
 use vault_core::{
-    db, media, migrate, search, settings::Settings, vault, Category, ImportOptions, ImportProgress,
-    ImportResult, Library, MediaItem, MediaUpdate, Tag, VaultPaths,
+    db, media, migrate, search, settings::Settings, vault, Category, ImportFailure, ImportOptions,
+    ImportProgress, ImportResult, Library, MediaItem, MediaUpdate, Tag, VaultPaths,
 };
 use vault_player::{Vlc, VlcVideoBackend};
 
@@ -27,15 +27,29 @@ pub enum Screen {
 pub enum ImportMsg {
     Progress(ImportProgress),
     Done(ImportResult),
+    Error(String),
 }
 
 pub struct ImportJob {
     pub rx: Receiver<ImportMsg>,
     pub progress: ImportProgress,
+    /// True when this batch was recovered after a crash / quit.
+    pub resuming: bool,
+    /// Files rejected before queueing (unsupported formats).
+    pub initial_failures: Vec<ImportFailure>,
+}
+
+fn failure_summary(failures: &[ImportFailure]) -> String {
+    match failures.first() {
+        Some(f) => format!("{}件失敗しました（{}: {}）", failures.len(), f.filename, f.reason),
+        None => "インポートするファイルがありません".into(),
+    }
 }
 
 pub struct App {
     pub ctx: Context,
+    /// App icon shared by the window chrome and the in-app logo.
+    pub branding: theme::Branding,
     pub vlc: Result<Arc<Vlc>, String>,
     /// The open library (encrypted container or v0.1.0 folder). `None` while locked.
     pub library: Option<Library>,
@@ -60,6 +74,8 @@ pub struct App {
     pub busy: Option<busy::BusyJob>,
     pub import_dialog: Option<dialogs::ImportDialog>,
     pub import_job: Option<ImportJob>,
+    /// Failed queue entries kept for an explicit retry (e.g. external drive removed).
+    pub failed_imports: usize,
     pub edit_dialog: Option<dialogs::EditDialog>,
     pub bulk_dialog: Option<dialogs::BulkDialog>,
     pub new_category: Option<String>,
@@ -69,6 +85,7 @@ pub struct App {
     pub player: Option<player_view::PlayerView>,
     pub viewer: viewer::ViewerState,
     pub fullscreen: bool,
+    pub updater: Option<crate::updater::Updater>,
     menu: crate::menu::AppMenu,
 }
 
@@ -111,8 +128,13 @@ fn setup_fonts(ctx: &Context) {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings) -> Self {
         setup_fonts(&cc.egui_ctx);
+        let (updater, update_error) = match crate::updater::Updater::new() {
+            Ok(updater) => (updater, String::new()),
+            Err(error) => (None, format!("自動更新を開始できませんでした: {error}")),
+        };
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
+            branding: theme::Branding::new(&cc.egui_ctx),
             vlc: Vlc::load(),
             library: None,
             legacy: VaultPaths::default(),
@@ -129,12 +151,13 @@ impl App {
             focus_search: false,
             selected: HashSet::new(),
             thumbs: Thumbs::new(&cc.egui_ctx),
-            status: String::new(),
+            status: update_error,
             unlock: Default::default(),
             settings_ui: Default::default(),
             busy: None,
             import_dialog: None,
             import_job: None,
+            failed_imports: 0,
             edit_dialog: None,
             bulk_dialog: None,
             new_category: None,
@@ -143,6 +166,7 @@ impl App {
             player: None,
             viewer: Default::default(),
             fullscreen: false,
+            updater,
             menu: crate::menu::AppMenu::install(&cc.egui_ctx),
         };
         app.unlock.remembered = app.remembered_library();
@@ -217,6 +241,30 @@ impl App {
             }
         }
         self.unlock.remembered = self.remembered_library();
+        if self.import_job.is_none() {
+            let result = match (&self.conn, &self.library) {
+                (Some(conn), Some(lib)) => Some(media::resume_imports(conn, lib)),
+                _ => None,
+            };
+            let resumed = match result {
+                Some(Ok(ids)) => ids,
+                Some(Err(e)) => {
+                    self.status = format!("中断したインポートを確認できません: {e}");
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            if !resumed.is_empty() {
+                let n = resumed.len();
+                self.status = format!("中断したインポート {n}件を再開しています");
+                self.spawn_import(resumed, true, Vec::new());
+            }
+        }
+        self.failed_imports = self
+            .conn
+            .as_ref()
+            .and_then(|conn| media::failed_import_count(conn).ok())
+            .unwrap_or(0) as usize;
         Ok(())
     }
 
@@ -235,7 +283,12 @@ impl App {
     }
 
     /// Exact order: stop playback, close DB, clear cache, clear Recent Docs, unmount, show Unlock.
-    pub fn lock(&mut self, ctx: &Context) {
+    /// Returns false when an import is still running and locking must wait.
+    pub fn lock(&mut self, ctx: &Context) -> bool {
+        if self.import_job.is_some() {
+            self.status = "インポート中はロックできません。完了後にもう一度お試しください。".into();
+            return false;
+        }
         self.player = None; // 1. stop playback
         self.viewer = Default::default();
         if let Some(conn) = self.conn.take() {
@@ -249,6 +302,7 @@ impl App {
         self.categories.clear();
         self.tags.clear();
         self.import_dialog = None;
+        self.failed_imports = 0;
         self.edit_dialog = None;
         self.bulk_dialog = None;
         self.settings_ui = Default::default();
@@ -265,6 +319,7 @@ impl App {
         }
         self.unlock = unlock::UnlockState { remembered: self.remembered_library(), ..Default::default() };
         self.screen = Screen::Locked; // 6. Unlock screen
+        true
     }
 
     // ---- data --------------------------------------------------------------
@@ -317,27 +372,94 @@ impl App {
     }
 
     pub fn start_import(&mut self, files: Vec<PathBuf>, opts: ImportOptions) {
+        if self.import_job.is_some() {
+            self.status = "インポート中です。完了までお待ちください".into();
+            return;
+        }
+        let Some(lib) = self.library.clone() else {
+            self.status = "ライブラリが開かれていません".into();
+            return;
+        };
+        let Some(conn) = &self.conn else {
+            self.status = "ライブラリが開かれていません".into();
+            return;
+        };
+        let queued = match media::enqueue_imports(conn, &lib, &files, &opts) {
+            Ok(queued) => queued,
+            Err(e) => {
+                self.status = format!("インポートを開始できませんでした: {e}");
+                return;
+            }
+        };
+        if queued.ids.is_empty() {
+            self.status = failure_summary(&queued.failures);
+            return;
+        }
+        self.spawn_import(queued.ids, false, queued.failures);
+    }
+
+    /// Retry entries that failed in an earlier session (possible once the cause is fixed).
+    pub fn retry_failed_imports(&mut self) {
+        if self.import_job.is_some() {
+            self.status = "インポート中です。完了までお待ちください".into();
+            return;
+        }
+        let Some(lib) = self.library.clone() else { return };
+        let Some(conn) = &self.conn else { return };
+        match media::retry_failed_imports(conn, &lib) {
+            Ok(ids) if !ids.is_empty() => {
+                self.failed_imports = 0;
+                self.status = format!("失敗したインポート {}件を再試行しています", ids.len());
+                self.spawn_import(ids, true, Vec::new());
+            }
+            Ok(_) => {
+                self.failed_imports = 0;
+                self.status = "再試行するインポートはありません".into();
+            }
+            Err(e) => self.status = format!("再試行できませんでした: {e}"),
+        }
+    }
+
+    /// Run a durable queue batch (new import or a resumed one) on a worker thread.
+    fn spawn_import(&mut self, ids: Vec<String>, resuming: bool, initial_failures: Vec<ImportFailure>) {
         let Some(lib) = self.library.clone() else { return };
         let (tx, rx) = channel();
         let vlc = self.vlc.clone().ok();
-        let total = files.len();
+        let total = ids.len();
         std::thread::spawn(move || {
-            let Ok(conn) = lib.open_connection() else {
-                let _ = tx.send(ImportMsg::Done(ImportResult::default()));
-                return;
+            let conn = match lib.open_connection() {
+                Ok(conn) => conn,
+                Err(e) => {
+                    let _ = tx.send(ImportMsg::Error(e.to_string()));
+                    return;
+                }
             };
             let backend: Box<dyn VideoBackend> = match vlc {
                 Some(v) => Box::new(VlcVideoBackend { vlc: v }),
                 None => Box::new(NoVideo),
             };
             let ptx = tx.clone();
-            let result = media::import_files(&conn, &lib, backend.as_ref(), &files, &opts, &mut |p| {
-                let _ = ptx.send(ImportMsg::Progress(p));
-            });
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                media::run_import_queue(&conn, &lib, backend.as_ref(), &ids, &mut |p| {
+                    let _ = ptx.send(ImportMsg::Progress(p));
+                })
+            }));
             let _ = db::close_connection(conn);
-            let _ = tx.send(ImportMsg::Done(result));
+            match result {
+                Ok(result) => {
+                    let _ = tx.send(ImportMsg::Done(result));
+                }
+                Err(_) => {
+                    let _ = tx.send(ImportMsg::Error("予期しないエラーでインポートを中断しました".into()));
+                }
+            }
         });
-        self.import_job = Some(ImportJob { rx, progress: ImportProgress { total, ..Default::default() } });
+        self.import_job = Some(ImportJob {
+            rx,
+            progress: ImportProgress { total, ..Default::default() },
+            resuming,
+            initial_failures,
+        });
     }
 
     fn poll_import(&mut self, ctx: &Context) {
@@ -346,18 +468,48 @@ impl App {
             while let Ok(msg) = job.rx.try_recv() {
                 match msg {
                     ImportMsg::Progress(p) => job.progress = p,
-                    ImportMsg::Done(r) => done = Some(r),
+                    ImportMsg::Done(r) => done = Some(Ok(r)),
+                    ImportMsg::Error(e) => done = Some(Err(e)),
                 }
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if let Some(r) = done {
-            self.import_job = None;
-            self.status = if r.failed.is_empty() {
-                format!("{}件インポートしました", r.imported.len())
-            } else {
-                format!("{}件成功 / {}件失敗: {}", r.imported.len(), r.failed.len(), r.failed.join(", "))
-            };
+        if let Some(outcome) = done {
+            let job = self.import_job.take();
+            match outcome {
+                Ok(mut r) => {
+                    if let Some(job) = job {
+                        r.failures.extend(job.initial_failures);
+                    }
+                    r.failed = r.failures.iter().map(|f| f.filename.clone()).collect();
+                    self.status = if r.imported.is_empty() && r.failures.is_empty() {
+                        "インポートする項目がありません".into()
+                    } else if r.failures.is_empty() {
+                        format!("{}件インポートしました", r.imported.len())
+                    } else {
+                        format!(
+                            "{}件成功 / {}件失敗{}",
+                            r.imported.len(),
+                            r.failures.len(),
+                            r.failures
+                                .first()
+                                .map(|f| format!("（{}: {}）", f.filename, f.reason))
+                                .unwrap_or_default()
+                        )
+                    };
+                }
+                Err(e) => {
+                    if let Some(conn) = &self.conn {
+                        let _ = media::fail_pending_imports(conn, &e);
+                    }
+                    self.status = format!("インポートを開始できませんでした: {e}");
+                }
+            }
+            self.failed_imports = self
+                .conn
+                .as_ref()
+                .and_then(|conn| media::failed_import_count(conn).ok())
+                .unwrap_or(0) as usize;
             self.reload();
         }
     }
@@ -410,6 +562,7 @@ impl eframe::App for App {
         self.thumbs.poll(ctx);
         self.poll_import(ctx);
         busy::poll(self, ctx);
+        self.menu.set_updates_enabled(self.updater.as_ref().is_some_and(|u| u.can_check()));
 
         if ctx.input(|i| i.viewport().close_requested()) {
             self.save_window_bounds(ctx);
@@ -420,8 +573,16 @@ impl eframe::App for App {
             self.lock(ctx);
         }
         // Settings: menu bar item / Cmd+, / gear button in the top bar.
-        if self.menu.settings_requested() && unlocked {
-            self.settings_ui.open = true;
+        for action in self.menu.actions() {
+            match action {
+                crate::menu::Action::Settings if unlocked => self.settings_ui.open = true,
+                crate::menu::Action::CheckUpdates => {
+                    if let Some(updater) = &self.updater {
+                        updater.check();
+                    }
+                }
+                _ => {}
+            }
         }
 
         match self.screen.clone() {
@@ -433,5 +594,8 @@ impl eframe::App for App {
         dialogs::show_all(self, ctx);
         settings_ui::show(self, ctx);
         busy::show(self, ctx);
+        if let Some(updater) = &self.updater {
+            updater.set_busy(self.busy.is_some() || self.import_job.is_some());
+        }
     }
 }

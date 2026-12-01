@@ -1,10 +1,10 @@
 use crate::migrate::{recount_tag_usage, sync_fts_row};
 use crate::thumbnail::{self, VideoBackend};
 use crate::{
-    Category, Error, ImportOptions, ImportProgress, ImportResult, Library, MediaItem, MediaType,
-    MediaUpdate, Result, Tag,
+    Category, Error, ImportFailure, ImportOptions, ImportProgress, ImportResult, Library, MediaItem,
+    MediaType, MediaUpdate, QueuedImports, Result, Tag,
 };
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -169,6 +169,7 @@ pub fn collect_media_files(root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Add files to the durable queue and run them in one go (used by tests and conversions).
 pub fn import_files(
     conn: &Connection,
     lib: &Library,
@@ -178,60 +179,356 @@ pub fn import_files(
     progress: &mut dyn FnMut(ImportProgress),
 ) -> ImportResult {
     let mut result = ImportResult::default();
-    for (i, src) in files.iter().enumerate() {
-        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        progress(ImportProgress { current: i + 1, total: files.len(), filename: name.clone() });
-        match import_one(conn, lib, video, src, opts) {
+    let queued = match enqueue_imports(conn, lib, files, opts) {
+        Ok(queued) => queued,
+        Err(e) => {
+            for src in files {
+                push_failure(&mut result, file_name(src), e.to_string());
+            }
+            return result;
+        }
+    };
+    for f in queued.failures {
+        push_failure(&mut result, f.filename, f.reason);
+    }
+    let run = run_import_queue(conn, lib, video, &queued.ids, progress);
+    result.imported = run.imported;
+    for f in run.failures {
+        push_failure(&mut result, f.filename, f.reason);
+    }
+    result
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn push_failure(result: &mut ImportResult, filename: impl Into<String>, reason: impl Into<String>) {
+    let filename = filename.into();
+    result.failed.push(filename.clone());
+    result.failures.push(ImportFailure { filename, reason: reason.into() });
+}
+
+/// Persist the whole batch before any file is touched. The queue is committed with
+/// `synchronous=FULL`, so even a power loss cannot lose the knowledge of what was running.
+pub fn enqueue_imports(
+    conn: &Connection,
+    lib: &Library,
+    files: &[PathBuf],
+    opts: &ImportOptions,
+) -> Result<QueuedImports> {
+    let options = serde_json::to_string(opts)?;
+    let mut out = QueuedImports::default();
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    let _ = conn.pragma_update(None, "fullfsync", "ON");
+    let result = (|| -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        for src in files {
+            let Some(kind) = thumbnail::classify(src) else {
+                out.failures.push(ImportFailure {
+                    filename: file_name(src),
+                    reason: "対応していない形式です".into(),
+                });
+                continue;
+            };
+            let id = uuid::Uuid::new_v4().to_string();
+            let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            let file_ref = lib.media_ref(&id, kind, &ext);
+            let thumb_ref = lib.thumb_ref(&id);
+            tx.execute(
+                "INSERT INTO import_queue (id, source, options, file_ref, thumb_ref, status)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
+                params![id, src.to_string_lossy(), options, file_ref, thumb_ref],
+            )?;
+            out.ids.push(id);
+        }
+        tx.commit()?;
+        Ok(())
+    })();
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    result.map(|()| out)
+}
+
+struct QueueRow {
+    id: String,
+    source: String,
+    options: String,
+    file_ref: String,
+    thumb_ref: String,
+}
+
+fn load_queue_row(conn: &Connection, id: &str) -> Result<Option<QueueRow>> {
+    conn.query_row(
+        "SELECT id, source, options, file_ref, thumb_ref FROM import_queue WHERE id = ?1",
+        [id],
+        |r| {
+            Ok(QueueRow {
+                id: r.get(0)?,
+                source: r.get(1)?,
+                options: r.get(2)?,
+                file_ref: r.get(3)?,
+                thumb_ref: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Clean partial files left by an interrupted batch and return the items to retry.
+/// Safe to call more than once: the queue rows stay until the retry actually commits.
+pub fn resume_imports(conn: &Connection, lib: &Library) -> Result<Vec<String>> {
+    let rows: Vec<(String, String, String, String)> = {
+        let mut st = conn.prepare(
+            "SELECT id, status, file_ref, thumb_ref FROM import_queue
+             WHERE status IN ('pending', 'importing') ORDER BY created_at, id",
+        )?;
+        let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        it.collect::<rusqlite::Result<_>>()?
+    };
+    let mut ids = Vec::new();
+    for (id, status, file_ref, thumb_ref) in rows {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id = ?1)",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            // The media transaction committed; only the queue deletion is missing.
+            conn.execute("DELETE FROM import_queue WHERE id = ?1", [&id])?;
+            continue;
+        }
+        if status == "importing" {
+            // Only an item that started writing can have files to remove.
+            let _ = lib.remove_refs(conn, Some(&file_ref), Some(&thumb_ref));
+        }
+        conn.execute(
+            "UPDATE import_queue SET status = 'pending', error = NULL WHERE id = ?1",
+            [&id],
+        )?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+/// Process queue entries. Each item either commits completely or leaves no media row;
+/// transient/partial files are removed before the failure is reported.
+pub fn run_import_queue(
+    conn: &Connection,
+    lib: &Library,
+    video: &dyn VideoBackend,
+    ids: &[String],
+    progress: &mut dyn FnMut(ImportProgress),
+) -> ImportResult {
+    let mut result = ImportResult::default();
+    let _ = conn.pragma_update(None, "synchronous", "FULL");
+    let _ = conn.pragma_update(None, "fullfsync", "ON");
+    let total = ids.len();
+    for (i, id) in ids.iter().enumerate() {
+        let row = match load_queue_row(conn, id) {
+            Ok(Some(row)) => row,
+            Ok(None) => continue,
+            Err(e) => {
+                push_failure(&mut result, id.clone(), e.to_string());
+                continue;
+            }
+        };
+        let name = file_name(Path::new(&row.source));
+        let already: bool = match conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id = ?1)",
+            [&row.id],
+            |r| r.get(0),
+        ) {
+            Ok(v) => v,
+            Err(e) => {
+                push_failure(&mut result, name, e.to_string());
+                continue;
+            }
+        };
+        if already {
+            let _ = conn.execute("DELETE FROM import_queue WHERE id = ?1", [&row.id]);
+            result.imported.push(row.id);
+            continue;
+        }
+        progress(ImportProgress { current: i + 1, total, filename: name.clone() });
+        let opts: ImportOptions = match serde_json::from_str(&row.options) {
+            Ok(opts) => opts,
+            Err(e) => {
+                let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
+                mark_failed(conn, &row.id, &format!("取り込み設定が壊れています: {e}"));
+                push_failure(&mut result, name, format!("取り込み設定が壊れています: {e}"));
+                continue;
+            }
+        };
+        let claimed = conn
+            .execute(
+                "UPDATE import_queue SET status = 'importing', error = NULL WHERE id = ?1 AND status = 'pending'",
+                [&row.id],
+            )
+            .map(|n| n == 1)
+            .unwrap_or(false);
+        if !claimed {
+            continue;
+        }
+        match import_one(conn, lib, video, &row.id, Path::new(&row.source), &opts, &row.file_ref, &row.thumb_ref) {
             Ok(id) => result.imported.push(id),
-            Err(_) => result.failed.push(name),
+            Err(e) => {
+                let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
+                // Keep the failed entry: the source may reappear (external drive) or the
+                // disk may have been full. The UI offers an explicit retry.
+                mark_failed(conn, &row.id, &e.to_string());
+                push_failure(&mut result, name, e.to_string());
+            }
         }
     }
     result
+}
+
+fn mark_failed(conn: &Connection, id: &str, error: &str) {
+    let _ = conn.execute(
+        "UPDATE import_queue SET status = 'failed', error = ?2 WHERE id = ?1",
+        params![id, error],
+    );
+}
+
+/// Number of failed items kept for an explicit retry.
+pub fn failed_import_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM import_queue WHERE status = 'failed'", [], |r| r.get(0))?)
+}
+
+/// Mark every not-yet-finished entry as failed (used when the whole worker dies,
+/// e.g. an unexpected panic) so the UI can offer a retry instead of leaving them stuck.
+pub fn fail_pending_imports(conn: &Connection, reason: &str) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE import_queue SET status = 'failed', error = ?1 WHERE status IN ('pending', 'importing')",
+        [reason],
+    )?)
+}
+
+/// Move failed entries back to pending after clearing their partial files. The caller
+/// then runs them with `run_import_queue`, so a missing external drive can be reattached.
+pub fn retry_failed_imports(conn: &Connection, lib: &Library) -> Result<Vec<String>> {
+    let rows: Vec<(String, String, String)> = {
+        let mut st = conn.prepare(
+            "SELECT id, file_ref, thumb_ref FROM import_queue
+             WHERE status = 'failed' ORDER BY created_at, id",
+        )?;
+        let it = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        it.collect::<rusqlite::Result<_>>()?
+    };
+    let mut ids = Vec::new();
+    for (id, file_ref, thumb_ref) in rows {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id = ?1)",
+            [&id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            conn.execute("DELETE FROM import_queue WHERE id = ?1", [&id])?;
+            continue;
+        }
+        let _ = lib.remove_refs(conn, Some(&file_ref), Some(&thumb_ref));
+        conn.execute(
+            "UPDATE import_queue SET status = 'pending', error = NULL WHERE id = ?1",
+            [&id],
+        )?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
+#[derive(Debug)]
+struct SourceStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl SourceStamp {
+    fn read(src: &Path) -> Result<Self> {
+        let m = std::fs::metadata(src)?;
+        Ok(Self { len: m.len(), modified: m.modified().ok() })
+    }
+
+    /// Refuse to import a file that changed while it was being probed/copied.
+    fn verify(&self, src: &Path) -> Result<()> {
+        let m = std::fs::metadata(src)?;
+        if m.len() != self.len || m.modified().ok() != self.modified {
+            return Err(Error::Other("読み込み中にファイルが変更されました".into()));
+        }
+        Ok(())
+    }
 }
 
 fn import_one(
     conn: &Connection,
     lib: &Library,
     video: &dyn VideoBackend,
+    id: &str,
     src: &Path,
     opts: &ImportOptions,
+    expected_file_ref: &str,
+    expected_thumb_ref: &str,
 ) -> Result<String> {
     let kind = thumbnail::classify(src).ok_or_else(|| Error::Other("unsupported".into()))?;
-    let id = uuid::Uuid::new_v4().to_string();
+    let stamp = SourceStamp::read(src)?;
 
     // Probe and thumbnail from the source first, then store.
     let (probe, thumb) = match kind {
         MediaType::Image => (thumbnail::probe_image(src), thumbnail::image_thumbnail(src)),
         MediaType::Video => (video.probe(src), video.thumbnail(src)),
     };
-    let file_ref = lib.store_media(conn, &id, src, kind)?;
+    stamp.verify(src)?;
+
+    let file_ref = lib.store_media(conn, id, src, kind)?;
+    if file_ref != expected_file_ref {
+        let _ = lib.remove_refs(conn, Some(&file_ref), None);
+        let _ = lib.remove_refs(conn, Some(expected_file_ref), None);
+        return Err(Error::Other("保存先が一致しません".into()));
+    }
     let thumb_ref = match &thumb {
-        Some(bytes) => lib.store_thumbnail(conn, &id, bytes).ok(),
+        Some(bytes) => match lib.store_thumbnail(conn, id, bytes) {
+            Ok(r) if r == expected_thumb_ref => Some(r),
+            Ok(r) => {
+                let _ = lib.remove_refs(conn, Some(&r), None);
+                let _ = lib.remove_refs(conn, None, Some(expected_thumb_ref));
+                None
+            }
+            Err(_) => {
+                let _ = lib.remove_refs(conn, None, Some(expected_thumb_ref));
+                None
+            }
+        },
         None => None,
     };
+    stamp.verify(src)?;
 
-    let original = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let original = file_name(src);
     let title = opts.title.clone().unwrap_or_else(|| {
         src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| original.clone())
     });
-    let size = std::fs::metadata(src)?.len() as i64;
 
-    let ins = conn.execute(
-        "INSERT INTO media (id, title, original_filename, file_path, media_type, mime_type, file_size,
-            width, height, duration, thumbnail_path, category_id, memo, favorite, rating, captured_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
-        params![
-            id, title, original, file_ref, kind.as_str(), thumbnail::mime_for(src), size,
-            probe.width, probe.height, probe.duration, thumb_ref,
-            opts.category_id, opts.memo, opts.favorite as i64, opts.rating.clamp(0, 5), opts.captured_at,
-        ],
-    );
-    if let Err(e) = ins {
-        let _ = lib.delete(conn, &file_ref, thumb_ref.as_deref());
-        return Err(e.into());
+    let commit = (|| -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO media (id, title, original_filename, file_path, media_type, mime_type, file_size,
+                width, height, duration, thumbnail_path, category_id, memo, favorite, rating, captured_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
+            params![
+                id, title, original, file_ref, kind.as_str(), thumbnail::mime_for(src), stamp.len as i64,
+                probe.width, probe.height, probe.duration, thumb_ref,
+                opts.category_id, opts.memo, opts.favorite as i64, opts.rating.clamp(0, 5), opts.captured_at,
+            ],
+        )?;
+        set_tags(&tx, id, &opts.tags)?;
+        tx.execute("DELETE FROM import_queue WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(e) = commit {
+        let _ = lib.remove_refs(conn, Some(&file_ref), thumb_ref.as_deref());
+        return Err(e);
     }
-    set_tags(conn, &id, &opts.tags)?;
-    Ok(id)
+    Ok(id.to_string())
 }
 
 // ---- categories & tags ----------------------------------------------------

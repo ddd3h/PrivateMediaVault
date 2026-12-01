@@ -1,7 +1,7 @@
 use crate::app::App;
 use crate::settings_ui::{pick_legacy_folder, pick_new_library_path};
 use crate::{busy, theme};
-use egui::{Align, CentralPanel, Color32, Context, Key, Layout, RichText, Sense, Stroke, Vec2};
+use egui::{Align, CentralPanel, Color32, Context, Key, Layout, RichText, Stroke, Vec2};
 use std::path::PathBuf;
 use vault_core::library::EXTENSION;
 use vault_core::{vault, Library};
@@ -121,9 +121,7 @@ pub fn show(app: &mut App, ctx: &Context) {
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
                         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                            let (r, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-                            ui.painter().rect_filled(r, 22.0, p.accent);
-                            theme::draw_lock(ui.painter(), r.center(), 40.0, Color32::WHITE);
+                            app.branding.show(ui, 72.0);
                             ui.add_space(14.0);
                             ui.label(RichText::new("Private Media Vault").size(22.0).strong());
                             ui.add_space(18.0);

@@ -100,10 +100,8 @@ fn top_bar(app: &mut App, ctx: &Context) {
     egui::TopBottomPanel::top("top").frame(theme::panel_frame(ctx)).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            // logo
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-            ui.painter().rect_filled(r, 9.0, p.accent);
-            theme::draw_lock(ui.painter(), r.center(), 20.0, Color32::WHITE);
+            // logo (same artwork as the app / Dock icon)
+            app.branding.show(ui, 32.0);
             ui.label(RichText::new("Private Media Vault").size(16.0).strong());
             ui.add_space(18.0);
 
@@ -298,11 +296,12 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
                 if let Some(job) = &app.import_job {
                     let pr = &job.progress;
                     let frac = if pr.total > 0 { pr.current as f32 / pr.total as f32 } else { 0.0 };
+                    let verb = if job.resuming { "インポート再開中" } else { "インポート中" };
                     ui.add(
                         egui::ProgressBar::new(frac)
                             .desired_width(320.0)
                             .fill(p.accent)
-                            .text(format!("インポート中 {}/{}  {}", pr.current, pr.total, pr.filename)),
+                            .text(format!("{verb} {}/{}  {}", pr.current, pr.total, pr.filename)),
                     );
                 } else if !app.selected.is_empty() {
                     let pill = egui::Frame::NONE
@@ -327,6 +326,12 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
                         app.selected.clear();
                     }
                 } else {
+                    if app.failed_imports > 0 {
+                        if ui.button(format!("失敗したインポートを再試行 ({})", app.failed_imports)).clicked() {
+                            app.retry_failed_imports();
+                        }
+                        ui.label(theme::muted(ui, "·"));
+                    }
                     ui.label(theme::muted(ui, format!("{} / {} 件", app.items.len(), app.total)));
                     if !app.status.is_empty() {
                         ui.label(theme::muted(ui, "·"));
