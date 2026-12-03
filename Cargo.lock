@@ -3757,7 +3757,7 @@ dependencies = [
 
 [[package]]
 name = "vault-app"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3774,7 +3774,7 @@ dependencies = [
 
 [[package]]
 name = "vault-core"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3795,7 +3795,7 @@ dependencies = [
 
 [[package]]
 name = "vault-player"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "image",
  "libloading",

@@ -6,6 +6,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
 pub const MEDIA_COLS: &str = "m.id, m.title, m.original_filename, m.file_path, m.media_type, \
@@ -327,6 +328,21 @@ pub fn run_import_queue(
     ids: &[String],
     progress: &mut dyn FnMut(ImportProgress),
 ) -> ImportResult {
+    run_import_queue_cancellable(conn, lib, video, ids, &AtomicBool::new(false), progress)
+}
+
+/// `run_import_queue` that the user can stop. Once `cancel` is set, the file being stored
+/// stops at its next read and is cleaned up, and it and every remaining entry are removed
+/// from the queue (counted in `ImportResult::cancelled`), so they are not resumed later.
+/// Files that were already committed stay in the library.
+pub fn run_import_queue_cancellable(
+    conn: &Connection,
+    lib: &Library,
+    video: &dyn VideoBackend,
+    ids: &[String],
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(ImportProgress),
+) -> ImportResult {
     let mut result = ImportResult::default();
     let _ = conn.pragma_update(None, "synchronous", "FULL");
     let _ = conn.pragma_update(None, "fullfsync", "ON");
@@ -378,12 +394,18 @@ pub fn run_import_queue(
         let (tx, rx) = std::sync::mpsc::sync_channel::<Prepared>(LOOKAHEAD);
         s.spawn(move || {
             for src in &sources {
-                if tx.send(prepare(video, src)).is_err() {
+                if cancel.load(Ordering::Relaxed) || tx.send(prepare(video, src)).is_err() {
                     break;
                 }
             }
         });
         for (i, row, name, opts) in work {
+            if cancel.load(Ordering::Relaxed) {
+                // Never claimed: no files were written for this entry.
+                drop_cancelled(conn, &row.id);
+                result.cancelled += 1;
+                continue;
+            }
             progress(ImportProgress { current: i + 1, total, filename: name.clone() });
             let src = Path::new(&row.source);
             let claimed = conn
@@ -400,8 +422,13 @@ pub fn run_import_queue(
             // Store first, then take the analysis the helper made meanwhile. The helper only
             // stops early if it died; then analyse here instead.
             let prepared = || rx.recv().unwrap_or_else(|_| prepare(video, src));
-            match import_one(conn, lib, &row.id, src, &opts, &row.file_ref, &row.thumb_ref, prepared) {
+            match import_one(conn, lib, &row.id, src, &opts, &row.file_ref, &row.thumb_ref, cancel, prepared) {
                 Ok(id) => result.imported.push(id),
+                Err(_) if cancel.load(Ordering::Relaxed) => {
+                    let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
+                    drop_cancelled(conn, &row.id);
+                    result.cancelled += 1;
+                }
                 Err(e) => {
                     let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
                     // Keep the failed entry: the source may reappear (external drive) or the
@@ -413,6 +440,14 @@ pub fn run_import_queue(
         }
     });
     result
+}
+
+/// Forget a queue entry the user stopped, unless its media row already committed.
+fn drop_cancelled(conn: &Connection, id: &str) {
+    let _ = conn.execute(
+        "DELETE FROM import_queue WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM media WHERE id = ?1)",
+        [id],
+    );
 }
 
 fn mark_failed(conn: &Connection, id: &str, error: &str) {
@@ -522,6 +557,7 @@ fn import_one(
     opts: &ImportOptions,
     expected_file_ref: &str,
     expected_thumb_ref: &str,
+    cancel: &AtomicBool,
     prepared: impl FnOnce() -> Prepared,
 ) -> Result<String> {
     // Every early return still collects the analysis, to stay aligned with the helper.
@@ -536,7 +572,7 @@ fn import_one(
             return Err(e);
         }
     };
-    let stored = lib.store_media(conn, id, src, kind);
+    let stored = lib.store_media_cancellable(conn, id, src, kind, cancel);
     let Prepared { stamp: probed, probe, thumb } = prepared();
     let file_ref = stored?;
     if file_ref != expected_file_ref {

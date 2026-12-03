@@ -296,13 +296,25 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
                 if let Some(job) = &app.import_job {
                     let pr = &job.progress;
                     let frac = if pr.total > 0 { pr.current as f32 / pr.total as f32 } else { 0.0 };
-                    let verb = if job.resuming { "インポート再開中" } else { "インポート中" };
+                    let verb = if job.cancelling() {
+                        "中止しています…"
+                    } else if job.resuming {
+                        "インポート再開中"
+                    } else {
+                        "インポート中"
+                    };
                     ui.add(
                         egui::ProgressBar::new(frac)
                             .desired_width(320.0)
                             .fill(p.accent)
                             .text(format!("{verb} {}/{}  {}", pr.current, pr.total, pr.filename)),
                     );
+                    let stop = ui
+                        .add_enabled(!job.cancelling(), egui::Button::new("中止"))
+                        .on_hover_text("取り込み済みのファイルは残ります。残りは取り込みません");
+                    if stop.clicked() {
+                        job.request_cancel();
+                    }
                 } else if !app.selected.is_empty() {
                     let pill = egui::Frame::NONE
                         .fill(p.accent.gamma_multiply(0.25))

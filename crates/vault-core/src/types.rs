@@ -92,6 +92,8 @@ pub struct ImportResult {
     pub failed: Vec<String>,
     /// Same entries as `failed`, plus the reason shown in the status bar.
     pub failures: Vec<ImportFailure>,
+    /// Entries dropped from the queue because the user stopped the import.
+    pub cancelled: usize,
 }
 
 /// Items accepted into the durable import queue, plus files rejected before queueing.

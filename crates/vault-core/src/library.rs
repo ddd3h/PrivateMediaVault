@@ -12,6 +12,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use walkdir::WalkDir;
 use zeroize::Zeroizing;
@@ -313,20 +314,34 @@ impl Library {
 
     /// Store a media file. Returns the reference to save in `media.file_path`.
     pub fn store_media(&self, conn: &Connection, id: &str, src: &Path, kind: MediaType) -> Result<String> {
+        self.store_media_cancellable(conn, id, src, kind, &AtomicBool::new(false))
+    }
+
+    /// `store_media` that stops with an error soon after `cancel` is set. Partial data is
+    /// removed the same way as for any other failed write.
+    pub fn store_media_cancellable(
+        &self,
+        conn: &Connection,
+        id: &str,
+        src: &Path,
+        kind: MediaType,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        let open = || -> Result<CancelRead<'_, File>> { Ok(CancelRead { inner: File::open(src)?, cancel }) };
         match &*self.kind {
             Kind::Folder(_) => {
                 let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
                 let r = self.media_ref(id, kind, &ext);
-                atomic_copy(src, Path::new(&r))?;
+                atomic_write_from(&mut open()?, Path::new(&r))?;
                 Ok(r)
             }
             Kind::Container { .. } => {
-                self.put_blob_from_file(conn, id, src)?;
+                self.put_blob(conn, id, &mut open()?)?;
                 Ok(format!("{REF_PREFIX}{id}"))
             }
             Kind::Vault { .. } => {
-                let mut f = File::open(src)?;
-                let size = f.metadata()?.len();
+                let mut f = open()?;
+                let size = f.inner.metadata()?.len();
                 let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
                 let ext = ext.as_str();
                 self.store_stream(conn, id, &mut f, size, kind, ext)
@@ -371,10 +386,6 @@ impl Library {
                 Ok(format!("{REF_PREFIX}{blob}"))
             }
         }
-    }
-
-    fn put_blob_from_file(&self, conn: &Connection, id: &str, src: &Path) -> Result<()> {
-        self.put_blob(conn, id, &mut File::open(src)?)
     }
 
     fn put_blob(&self, conn: &Connection, id: &str, f: &mut dyn Read) -> Result<()> {
@@ -589,9 +600,20 @@ fn atomic_write_from(src: &mut dyn Read, dst: &Path) -> Result<()> {
     }
 }
 
-fn atomic_copy(src: &Path, dst: &Path) -> Result<()> {
-    let mut f = File::open(src)?;
-    atomic_write_from(&mut f, dst)
+/// Reader that fails once `cancel` is set, so a long copy stops between reads.
+struct CancelRead<'a, R> {
+    inner: R,
+    cancel: &'a AtomicBool,
+}
+
+impl<R: Read> Read for CancelRead<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            // Not `Interrupted`: std copy loops retry that kind forever.
+            return Err(io::Error::other("インポートを中止しました"));
+        }
+        self.inner.read(buf)
+    }
 }
 
 fn atomic_write(dst: &Path, bytes: &[u8]) -> Result<()> {

@@ -206,8 +206,9 @@ fn load_app_icon() -> Option<image::RgbaImage> {
 }
 
 /// Window icon for platforms where the app is not launched from a `.app` bundle.
+/// Keeps the standard macOS icon margin, so it matches other apps in the Dock.
 pub fn window_icon() -> Option<egui::IconData> {
-    let img = load_app_icon()?;
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
     Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
 

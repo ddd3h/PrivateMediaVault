@@ -294,3 +294,73 @@ fn lookahead_analysis_matches_each_file() {
         }
     }
 }
+
+/// Backend that asks the import to stop when it reaches `clip{stop_at}`.
+struct StopAt<'a> {
+    stop_at: usize,
+    cancel: &'a std::sync::atomic::AtomicBool,
+}
+impl vault_core::thumbnail::VideoBackend for StopAt<'_> {
+    fn probe(&self, path: &std::path::Path) -> vault_core::thumbnail::Probe {
+        if path.file_stem().unwrap().to_string_lossy() == format!("clip{}", self.stop_at) {
+            self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        Default::default()
+    }
+    fn thumbnail(&self, _: &std::path::Path) -> Option<Vec<u8>> {
+        Some(b"\xff\xd8thumb".to_vec())
+    }
+}
+
+#[test]
+fn cancelled_import_keeps_finished_files_and_forgets_the_rest() {
+    for stop_at in [0, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("V");
+        let lib = Library::create_vault(&root, "pw").unwrap();
+        let conn = lib.open_connection().unwrap();
+        let files: Vec<_> = (0..6)
+            .map(|n| {
+                let p = dir.path().join(format!("clip{n}.mp4"));
+                std::fs::write(&p, vec![n as u8; 200_000]).unwrap();
+                p
+            })
+            .collect();
+        let queued = media::enqueue_imports(&conn, &lib, &files, &ImportOptions::default()).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let backend = StopAt { stop_at, cancel: &cancel };
+        let res = media::run_import_queue_cancellable(&conn, &lib, &backend, &queued.ids, &cancel, &mut |_| {});
+        assert!(res.failures.is_empty(), "{:?}", res.failures);
+        assert_eq!(res.imported.len() + res.cancelled, 6);
+        assert!(res.cancelled >= 6 - stop_at, "stop_at {stop_at}: {}", res.cancelled);
+        // Nothing is left to resume or retry, and no partial or orphan blob remains.
+        let queue: i64 = conn.query_row("SELECT COUNT(*) FROM import_queue", [], |r| r.get(0)).unwrap();
+        assert_eq!(queue, 0);
+        assert!(media::resume_imports(&conn, &lib).unwrap().is_empty());
+        let blobs = all_files(&root.join("blobs")).len();
+        assert_eq!(blobs, res.imported.len() * 2, "stop_at {stop_at}");
+        for id in &res.imported {
+            let item = media::get(&conn, id).unwrap().unwrap();
+            assert_eq!(lib.read_all(&item.file_path).unwrap().len(), 200_000);
+        }
+    }
+}
+
+#[test]
+fn store_stops_when_cancelled_and_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big.mp4");
+    std::fs::write(&src, vec![5u8; 3 << 20]).unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    for (name, lib) in [
+        ("vault", Library::create_vault(&dir.path().join("V"), "pw").unwrap()),
+        ("container", Library::create_container(&dir.path().join("c.pmvault"), "pw").unwrap()),
+        ("plain", Library::create_plain(&dir.path().join("P")).unwrap()),
+    ] {
+        let conn = lib.open_connection().unwrap();
+        assert!(lib.store_media_cancellable(&conn, "m1", &src, MediaType::Video, &cancel).is_err(), "{name}");
+        let r = lib.media_ref("m1", MediaType::Video, "mp4");
+        assert!(lib.read_all(&r).is_err(), "{name}");
+    }
+    assert!(all_files(&dir.path().join("V/blobs")).is_empty());
+}

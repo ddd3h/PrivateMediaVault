@@ -5,6 +5,7 @@ use rusqlite::Connection;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use vault_core::thumbnail::{NoVideo, VideoBackend};
 use vault_core::{
@@ -37,6 +38,18 @@ pub struct ImportJob {
     pub resuming: bool,
     /// Files rejected before queueing (unsupported formats).
     pub initial_failures: Vec<ImportFailure>,
+    /// Set by the stop button; the worker finishes cleaning up and then sends `Done`.
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl ImportJob {
+    pub fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    pub fn cancelling(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
 }
 
 fn failure_summary(failures: &[ImportFailure]) -> String {
@@ -426,6 +439,8 @@ impl App {
         let (tx, rx) = channel();
         let vlc = self.vlc.clone().ok();
         let total = ids.len();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
         std::thread::spawn(move || {
             let conn = match lib.open_connection() {
                 Ok(conn) => conn,
@@ -440,7 +455,7 @@ impl App {
             };
             let ptx = tx.clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                media::run_import_queue(&conn, &lib, backend.as_ref(), &ids, &mut |p| {
+                media::run_import_queue_cancellable(&conn, &lib, backend.as_ref(), &ids, &worker_cancel, &mut |p| {
                     let _ = ptx.send(ImportMsg::Progress(p));
                 })
             }));
@@ -459,6 +474,7 @@ impl App {
             progress: ImportProgress { total, ..Default::default() },
             resuming,
             initial_failures,
+            cancel,
         });
     }
 
@@ -482,7 +498,13 @@ impl App {
                         r.failures.extend(job.initial_failures);
                     }
                     r.failed = r.failures.iter().map(|f| f.filename.clone()).collect();
-                    self.status = if r.imported.is_empty() && r.failures.is_empty() {
+                    self.status = if r.cancelled > 0 {
+                        let mut s = format!("インポートを中止しました（{}件完了 / {}件中止", r.imported.len(), r.cancelled);
+                        if !r.failures.is_empty() {
+                            s += &format!(" / {}件失敗", r.failures.len());
+                        }
+                        s + "）"
+                    } else if r.imported.is_empty() && r.failures.is_empty() {
                         "インポートする項目がありません".into()
                     } else if r.failures.is_empty() {
                         format!("{}件インポートしました", r.imported.len())

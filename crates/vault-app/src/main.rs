@@ -19,8 +19,14 @@ fn main() -> eframe::Result {
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([960.0, 600.0])
         .with_drag_and_drop(true);
-    if let Some(icon) = theme::window_icon() {
-        viewport = viewport.with_icon(icon);
+    // In a .app bundle macOS takes the Dock icon from icon.icns at full resolution.
+    // Setting an icon at runtime would replace it.
+    let in_bundle = cfg!(target_os = "macos")
+        && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+    if !in_bundle {
+        if let Some(icon) = theme::window_icon() {
+            viewport = viewport.with_icon(icon);
+        }
     }
     if let Some(b) = settings.get("windowBounds").filter(|v| v.is_object()) {
         let f = |k: &str| b.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
