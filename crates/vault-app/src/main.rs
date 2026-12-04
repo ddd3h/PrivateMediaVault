@@ -20,13 +20,14 @@ fn main() -> eframe::Result {
         .with_min_inner_size([960.0, 600.0])
         .with_drag_and_drop(true);
     // In a .app bundle macOS takes the Dock icon from icon.icns at full resolution.
-    // Setting an icon at runtime would replace it.
+    // Setting an icon at runtime would replace it. eframe falls back to the egui logo when
+    // no icon is given, so pass an empty icon, which eframe skips (see `ViewportBuilder::icon`).
     let in_bundle = cfg!(target_os = "macos")
         && std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
-    if !in_bundle {
-        if let Some(icon) = theme::window_icon() {
-            viewport = viewport.with_icon(icon);
-        }
+    if in_bundle {
+        viewport = viewport.with_icon(egui::IconData::default());
+    } else if let Some(icon) = theme::window_icon() {
+        viewport = viewport.with_icon(icon);
     }
     if let Some(b) = settings.get("windowBounds").filter(|v| v.is_object()) {
         let f = |k: &str| b.get(k).and_then(|v| v.as_f64()).map(|v| v as f32);
