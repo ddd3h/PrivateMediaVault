@@ -313,7 +313,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.0`
+- Version: `0.2.6`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in

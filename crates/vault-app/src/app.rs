@@ -148,6 +148,11 @@ impl App {
             Ok(updater) => (updater, String::new()),
             Err(error) => (None, format!("自動更新を開始できませんでした: {error}")),
         };
+        // Check once at launch in addition to Sparkle's hourly schedule. The bridge
+        // skips this when the user has turned automatic updates off.
+        if let Some(updater) = &updater {
+            updater.check_at_launch();
+        }
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             branding: theme::Branding::new(&cc.egui_ctx),

@@ -61,8 +61,18 @@ void *pmv_updater_create(char *error, size_t capacity) {
             snprintf(error, capacity, "%s", failure.localizedDescription.UTF8String ?: "Could not start Sparkle");
             return NULL;
         }
-        if (updater.automaticallyChecksForUpdates) [updater checkForUpdatesInBackground];
         return (__bridge_retained void *)bridge;
+    }
+}
+
+// Called once immediately after starting the updater, before Sparkle's first
+// scheduled cycle. Sparkle's timer alone may wait a full interval; this makes
+// every launch check once while still honoring the user's automatic-update
+// setting (an opted-out install never contacts the feed here).
+void pmv_updater_check_at_launch(void *ptr) {
+    @autoreleasepool {
+        id<PMVSparkleUpdater> updater = ((__bridge PMVUpdateBridge *)ptr).controller.updater;
+        if (updater.automaticallyChecksForUpdates) [updater checkForUpdatesInBackground];
     }
 }
 
@@ -79,8 +89,15 @@ bool pmv_updater_automatic(void *ptr) {
 }
 void pmv_updater_set_automatic(void *ptr, bool enabled) {
     id<PMVSparkleUpdater> updater = ((__bridge PMVUpdateBridge *)ptr).controller.updater;
-    updater.automaticallyDownloadsUpdates = enabled;
-    updater.automaticallyChecksForUpdates = enabled;
+    // Sparkle ignores automaticallyDownloadsUpdates while automatic checks are off,
+    // so enable checks first and disable downloads first.
+    if (enabled) {
+        updater.automaticallyChecksForUpdates = YES;
+        updater.automaticallyDownloadsUpdates = YES;
+    } else {
+        updater.automaticallyDownloadsUpdates = NO;
+        updater.automaticallyChecksForUpdates = NO;
+    }
 }
 void pmv_updater_set_busy(void *ptr, bool busy) {
     PMVUpdateBridge *bridge = (__bridge PMVUpdateBridge *)ptr;

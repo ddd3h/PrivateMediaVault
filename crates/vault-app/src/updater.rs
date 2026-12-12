@@ -1,5 +1,6 @@
 //! Sparkle owns the scheduler, signature verification and atomic .app replacement.
-//! Keep its controller on the UI thread for the lifetime of the application.
+//! The app also asks Sparkle for one background check at launch, in addition to its
+//! hourly schedule. Keep its controller on the UI thread for the lifetime of the application.
 
 #[cfg(target_os = "macos")]
 mod native {
@@ -11,6 +12,7 @@ mod native {
         fn pmv_updater_release(updater: *mut c_void);
         fn pmv_updater_can_check(updater: *mut c_void) -> bool;
         fn pmv_updater_check(updater: *mut c_void);
+        fn pmv_updater_check_at_launch(updater: *mut c_void);
         fn pmv_updater_automatic(updater: *mut c_void) -> bool;
         fn pmv_updater_set_automatic(updater: *mut c_void, enabled: bool);
         fn pmv_updater_set_busy(updater: *mut c_void, busy: bool);
@@ -45,6 +47,12 @@ mod native {
             if self.can_check() {
                 unsafe { pmv_updater_check(self.0.as_ptr()) }
             }
+        }
+
+        /// Check once right after launch, in addition to Sparkle's hourly schedule.
+        /// This respects the user's automatic-update setting.
+        pub fn check_at_launch(&self) {
+            unsafe { pmv_updater_check_at_launch(self.0.as_ptr()) }
         }
 
         pub fn automatic(&self) -> bool {
@@ -83,6 +91,7 @@ impl Updater {
         false
     }
     pub fn check(&self) {}
+    pub fn check_at_launch(&self) {}
     pub fn automatic(&self) -> bool {
         false
     }

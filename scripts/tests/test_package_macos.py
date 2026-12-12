@@ -22,6 +22,8 @@ class UpdateMetadataTest(unittest.TestCase):
         self.assertTrue(info["SURequireSignedFeed"])
         self.assertTrue(info["SUVerifyUpdateBeforeExtraction"])
         self.assertTrue(info["SUAutomaticallyUpdate"])
+        self.assertTrue(info["SUEnableAutomaticChecks"])
+        self.assertEqual(info["SUScheduledCheckInterval"], 3600)
         self.assertFalse(info["SUEnableSystemProfiling"])
         self.assertEqual(info["SUFeedURL"], "https://github.com/owner/repo/releases/latest/download/appcast.xml")
         with tempfile.TemporaryDirectory() as directory:
@@ -53,6 +55,16 @@ class UpdateMetadataTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 package.write_appcast(feed, "0.2.1", "owner/repo", Path("missing.zip"), "invalid")
             self.assertFalse(feed.exists())
+
+
+class LaunchCheckWiringTest(unittest.TestCase):
+    def test_app_checks_for_updates_at_launch(self):
+        root = Path(__file__).resolve().parents[2]
+        app = (root / "crates/vault-app/src/app.rs").read_text(encoding="utf-8")
+        bridge = (root / "crates/vault-app/src/updater_macos.m").read_text(encoding="utf-8")
+        self.assertIn(".check_at_launch()", app)
+        self.assertIn("pmv_updater_check_at_launch", bridge)
+        self.assertIn("checkForUpdatesInBackground", bridge)
 
 
 if __name__ == "__main__":
