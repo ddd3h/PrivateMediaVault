@@ -1,12 +1,13 @@
 use crate::migrate::{recount_tag_usage, sync_fts_row};
 use crate::thumbnail::{self, VideoBackend};
 use crate::{
-    Category, Error, ImportFailure, ImportOptions, ImportProgress, ImportResult, Library, MediaItem,
-    MediaType, MediaUpdate, QueuedImports, Result, Tag,
+    Category, Error, ImportFailure, ImportOptions, ImportPhase, ImportProgress, ImportResult,
+    Library, MediaItem, MediaType, MediaUpdate, QueuedImports, Result, Tag,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 pub const MEDIA_COLS: &str = "m.id, m.title, m.original_filename, m.file_path, m.media_type, \
@@ -331,6 +332,43 @@ pub fn run_import_queue(
     run_import_queue_cancellable(conn, lib, video, ids, &AtomicBool::new(false), progress)
 }
 
+/// How often byte progress is forwarded while one file is being stored.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Stage of the file currently being imported (see `media::import_one`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemStage {
+    Storing,
+    Finishing,
+}
+
+/// Forwards progress to the UI, at most once per `PROGRESS_INTERVAL` unless forced.
+/// Byte callbacks fire for every chunk, so without this the channel would flood.
+struct Reporter<'a> {
+    cb: &'a mut dyn FnMut(ImportProgress),
+    last: Option<Instant>,
+}
+
+impl<'a> Reporter<'a> {
+    fn new(cb: &'a mut dyn FnMut(ImportProgress)) -> Self {
+        Self { cb, last: None }
+    }
+
+    fn send(&mut self, p: ImportProgress, force: bool) {
+        let now = Instant::now();
+        let due = self.last.is_none_or(|t| now.duration_since(t) >= PROGRESS_INTERVAL);
+        if force || due {
+            (self.cb)(p);
+            self.last = Some(now);
+        }
+    }
+
+    /// Let the next byte update through immediately (first chunk of a file).
+    fn flush_next(&mut self) {
+        self.last = None;
+    }
+}
+
 /// `run_import_queue` that the user can stop. Once `cancel` is set, the file being stored
 /// stops at its next read and is cleaned up, and it and every remaining entry are removed
 /// from the queue (counted in `ImportResult::cancelled`), so they are not resumed later.
@@ -347,15 +385,20 @@ pub fn run_import_queue_cancellable(
     let _ = conn.pragma_update(None, "synchronous", "FULL");
     let _ = conn.pragma_update(None, "fullfsync", "ON");
     let total = ids.len();
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut report = Reporter::new(progress);
 
     // Pass 1: settle entries that need no file work, keep the rest in queue order.
-    let mut work: Vec<(usize, QueueRow, String, ImportOptions)> = Vec::new();
+    let mut work: Vec<(usize, QueueRow, String, ImportOptions, u64)> = Vec::new();
     for (i, id) in ids.iter().enumerate() {
         let row = match load_queue_row(conn, id) {
             Ok(Some(row)) => row,
             Ok(None) => continue,
             Err(e) => {
                 push_failure(&mut result, id.clone(), e.to_string());
+                done += 1;
+                failed += 1;
                 continue;
             }
         };
@@ -368,12 +411,15 @@ pub fn run_import_queue_cancellable(
             Ok(v) => v,
             Err(e) => {
                 push_failure(&mut result, name, e.to_string());
+                done += 1;
+                failed += 1;
                 continue;
             }
         };
         if already {
             let _ = conn.execute("DELETE FROM import_queue WHERE id = ?1", [&row.id]);
             result.imported.push(row.id);
+            done += 1;
             continue;
         }
         let opts: ImportOptions = match serde_json::from_str(&row.options) {
@@ -382,14 +428,25 @@ pub fn run_import_queue_cancellable(
                 let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
                 mark_failed(conn, &row.id, &format!("取り込み設定が壊れています: {e}"));
                 push_failure(&mut result, name, format!("取り込み設定が壊れています: {e}"));
+                done += 1;
+                failed += 1;
                 continue;
             }
         };
-        work.push((i, row, name, opts));
+        let size = std::fs::metadata(&row.source).map_or(0, |m| m.len());
+        work.push((i, row, name, opts, size));
+    }
+
+    // Byte offsets per (original) batch index, so the bar can show whole-batch progress.
+    let mut bases = vec![0u64; total];
+    let mut batch_total = 0u64;
+    for (i, _, _, _, size) in &work {
+        bases[*i] = batch_total;
+        batch_total += size;
     }
 
     // Pass 2: analyse ahead on a helper thread, store and commit here.
-    let sources: Vec<PathBuf> = work.iter().map(|(_, row, _, _)| PathBuf::from(&row.source)).collect();
+    let sources: Vec<PathBuf> = work.iter().map(|(_, row, _, _, _)| PathBuf::from(&row.source)).collect();
     std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Prepared>(LOOKAHEAD);
         s.spawn(move || {
@@ -399,14 +456,27 @@ pub fn run_import_queue_cancellable(
                 }
             }
         });
-        for (i, row, name, opts) in work {
+        for (i, row, name, opts, file_size) in work {
             if cancel.load(Ordering::Relaxed) {
                 // Never claimed: no files were written for this entry.
                 drop_cancelled(conn, &row.id);
                 result.cancelled += 1;
                 continue;
             }
-            progress(ImportProgress { current: i + 1, total, filename: name.clone() });
+            let base = bases[i];
+            let mut p = ImportProgress {
+                current: i + 1,
+                total,
+                done,
+                failed,
+                filename: name.clone(),
+                file_size,
+                batch_done: base,
+                batch_total,
+                ..Default::default()
+            };
+            report.send(p.clone(), true);
+            report.flush_next();
             let src = Path::new(&row.source);
             let claimed = conn
                 .execute(
@@ -422,12 +492,41 @@ pub fn run_import_queue_cancellable(
             // Store first, then take the analysis the helper made meanwhile. The helper only
             // stops early if it died; then analyse here instead.
             let prepared = || rx.recv().unwrap_or_else(|_| prepare(video, src));
-            match import_one(conn, lib, &row.id, src, &opts, &row.file_ref, &row.thumb_ref, cancel, prepared) {
-                Ok(id) => result.imported.push(id),
+            let outcome = import_one(
+                conn,
+                lib,
+                &row.id,
+                src,
+                &opts,
+                &row.file_ref,
+                &row.thumb_ref,
+                cancel,
+                prepared,
+                &mut |stage, bytes| {
+                    match stage {
+                        ItemStage::Storing => {
+                            p.phase = ImportPhase::Storing;
+                            p.file_done = bytes.min(file_size);
+                        }
+                        ItemStage::Finishing => {
+                            p.phase = ImportPhase::Finishing;
+                            p.file_done = file_size;
+                        }
+                    }
+                    p.batch_done = base + p.file_done;
+                    report.send(p.clone(), stage == ItemStage::Finishing);
+                },
+            );
+            match outcome {
+                Ok(id) => {
+                    result.imported.push(id);
+                    done += 1;
+                }
                 Err(_) if cancel.load(Ordering::Relaxed) => {
                     let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
                     drop_cancelled(conn, &row.id);
                     result.cancelled += 1;
+                    continue;
                 }
                 Err(e) => {
                     let _ = lib.remove_refs(conn, Some(&row.file_ref), Some(&row.thumb_ref));
@@ -435,8 +534,16 @@ pub fn run_import_queue_cancellable(
                     // disk may have been full. The UI offers an explicit retry.
                     mark_failed(conn, &row.id, &e.to_string());
                     push_failure(&mut result, name, e.to_string());
+                    done += 1;
+                    failed += 1;
                 }
             }
+            p.done = done;
+            p.failed = failed;
+            p.phase = ImportPhase::Finishing;
+            p.file_done = file_size;
+            p.batch_done = base + file_size;
+            report.send(p, true);
         }
     });
     result
@@ -559,6 +666,7 @@ fn import_one(
     expected_thumb_ref: &str,
     cancel: &AtomicBool,
     prepared: impl FnOnce() -> Prepared,
+    progress: &mut dyn FnMut(ItemStage, u64),
 ) -> Result<String> {
     // Every early return still collects the analysis, to stay aligned with the helper.
     let Some(kind) = thumbnail::classify(src) else {
@@ -572,7 +680,13 @@ fn import_one(
             return Err(e);
         }
     };
-    let stored = lib.store_media_cancellable(conn, id, src, kind, cancel);
+    let stored = lib.store_media_cancellable_with(conn, id, src, kind, cancel, &mut |n| {
+        progress(ItemStage::Storing, n);
+    });
+    if stored.is_ok() {
+        // The bytes are in; the remaining wait is the thumbnail/metadata finalisation.
+        progress(ItemStage::Finishing, 0);
+    }
     let Prepared { stamp: probed, probe, thumb } = prepared();
     let file_ref = stored?;
     if file_ref != expected_file_ref {

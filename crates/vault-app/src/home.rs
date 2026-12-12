@@ -1,12 +1,12 @@
-use crate::app::App;
+use crate::app::{App, ImportJob};
 use crate::dialogs::{BulkDialog, EditDialog, ImportDialog};
 use crate::theme;
-use crate::util::{fmt_duration, resolution_badge};
+use crate::util::{fmt_bytes, fmt_duration, fmt_eta, resolution_badge};
 use egui::{
     Align2, Color32, Context, CursorIcon, FontId, Id, Key, Modifiers, Pos2, Rect, RichText, Sense,
     Stroke, Vec2,
 };
-use vault_core::{media, MediaItem, MediaType, MediaUpdate};
+use vault_core::{media, ImportPhase, MediaItem, MediaType, MediaUpdate};
 
 enum Act {
     Open(String),
@@ -292,30 +292,12 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
     egui::TopBottomPanel::bottom("bottom")
         .frame(theme::panel_frame(ctx).inner_margin(egui::Margin::symmetric(14, 7)))
         .show(ctx, |ui| {
+            if app.import_job.is_some() {
+                import_status(app, ui);
+                return;
+            }
             ui.horizontal(|ui| {
-                if let Some(job) = &app.import_job {
-                    let pr = &job.progress;
-                    let frac = if pr.total > 0 { pr.current as f32 / pr.total as f32 } else { 0.0 };
-                    let verb = if job.cancelling() {
-                        "中止しています…"
-                    } else if job.resuming {
-                        "インポート再開中"
-                    } else {
-                        "インポート中"
-                    };
-                    ui.add(
-                        egui::ProgressBar::new(frac)
-                            .desired_width(320.0)
-                            .fill(p.accent)
-                            .text(format!("{verb} {}/{}  {}", pr.current, pr.total, pr.filename)),
-                    );
-                    let stop = ui
-                        .add_enabled(!job.cancelling(), egui::Button::new("中止"))
-                        .on_hover_text("取り込み済みのファイルは残ります。残りは取り込みません");
-                    if stop.clicked() {
-                        job.request_cancel();
-                    }
-                } else if !app.selected.is_empty() {
+                if !app.selected.is_empty() {
                     let pill = egui::Frame::NONE
                         .fill(p.accent.gamma_multiply(0.25))
                         .corner_radius(12)
@@ -352,6 +334,96 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
                 }
             });
         });
+}
+
+/// Import status: whole-batch byte progress, the current file's stage, speed and ETA.
+fn import_status(app: &App, ui: &mut egui::Ui) {
+    let Some(job) = &app.import_job else { return };
+    let p = theme::palette(ui.ctx());
+    let pr = &job.progress;
+    let frac = if pr.batch_total > 0 {
+        (pr.batch_done as f32 / pr.batch_total as f32).clamp(0.0, 1.0)
+    } else if pr.total > 0 {
+        (pr.done as f32 / pr.total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let verb = if job.cancelling() {
+        "中止しています…"
+    } else if job.resuming {
+        "中断したインポートを再開中"
+    } else {
+        "インポート中"
+    };
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::ProgressBar::new(frac)
+                .desired_width(300.0)
+                .fill(p.accent)
+                .text(format!("{:.0}%", frac * 100.0)),
+        );
+        ui.add_space(4.0);
+        let position = if pr.total > 0 { pr.current.clamp(1, pr.total) } else { 0 };
+        ui.label(RichText::new(format!("{verb} {position} / {}件目", pr.total)).strong());
+        if pr.failed > 0 {
+            ui.label(RichText::new(format!("・失敗 {}件", pr.failed)).color(Color32::from_rgb(248, 113, 113)));
+        }
+        if let Some((speed, eta)) = import_rate(job) {
+            ui.label(theme::muted(ui, format!("・残り約 {}", fmt_eta(eta))));
+            ui.label(theme::muted(ui, format!("・{}/s", fmt_bytes(speed as u64))));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let stop = ui
+                .add_enabled(!job.cancelling(), egui::Button::new("中止"))
+                .on_hover_text("取り込み済みのファイルは残ります。残りは取り込みません");
+            if stop.clicked() {
+                job.request_cancel();
+            }
+        });
+    });
+    let detail = if job.cancelling() {
+        format!("{} — 中止処理中…", pr.filename)
+    } else if pr.filename.is_empty() {
+        "ファイルを準備しています…".to_string()
+    } else {
+        match pr.phase {
+            ImportPhase::Storing if pr.file_size > 0 => {
+                let pct = (pr.file_done as f64 / pr.file_size as f64 * 100.0).clamp(0.0, 100.0);
+                format!(
+                    "{} — 保存中 {pct:.0}%（{} / {}）",
+                    pr.filename,
+                    fmt_bytes(pr.file_done),
+                    fmt_bytes(pr.file_size)
+                )
+            }
+            ImportPhase::Storing => format!("{} — 保存中…（{}）", pr.filename, fmt_bytes(pr.file_done)),
+            ImportPhase::Finishing => format!("{} — サムネイル作成・登録中…", pr.filename),
+        }
+    };
+    ui.horizontal(|ui| {
+        let width = ui.available_width();
+        let text = elide(&detail, width, ui.fonts(|f| f.clone()), 12.0);
+        ui.label(RichText::new(text).color(p.muted).size(12.0));
+    });
+}
+
+/// Average throughput so far and the remaining time from it. Hidden while the estimate is
+/// too young to be meaningful, or when the batch contains no known sizes.
+fn import_rate(job: &ImportJob) -> Option<(f64, f64)> {
+    let pr = &job.progress;
+    if job.cancelling() || pr.batch_total == 0 || pr.batch_done == 0 {
+        return None;
+    }
+    let elapsed = job.started.elapsed().as_secs_f64();
+    if elapsed < 3.0 {
+        return None;
+    }
+    let speed = pr.batch_done as f64 / elapsed;
+    if speed <= 0.0 {
+        return None;
+    }
+    let remaining = pr.batch_total.saturating_sub(pr.batch_done) as f64;
+    (remaining > 0.0).then_some((speed, remaining / speed))
 }
 
 fn empty_state(ui: &mut egui::Ui, searching: bool) {

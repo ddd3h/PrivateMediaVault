@@ -73,11 +73,35 @@ pub struct ImportOptions {
     pub captured_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportPhase {
+    /// Reading the source and writing/encrypting it into the library.
+    #[default]
+    Storing,
+    /// The data is stored; thumbnail and database rows are being finished.
+    Finishing,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ImportProgress {
+    /// 1-based position of the file being processed within the batch.
     pub current: usize,
+    /// Number of files in this batch.
     pub total: usize,
+    /// Files finished so far (imported or failed).
+    pub done: usize,
+    /// Files that failed so far.
+    pub failed: usize,
     pub filename: String,
+    /// Bytes of the current file written so far.
+    pub file_done: u64,
+    /// Size of the current file (0 when unknown).
+    pub file_size: u64,
+    /// Bytes finished across the batch (processed files + current file).
+    pub batch_done: u64,
+    /// Total size of the batch (0 when unknown).
+    pub batch_total: u64,
+    pub phase: ImportPhase,
 }
 
 #[derive(Debug, Clone)]

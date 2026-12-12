@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use vault_core::thumbnail::{NoVideo, VideoBackend};
 use vault_core::{
     db, media, migrate, search, settings::Settings, vault, Category, ImportFailure, ImportOptions,
@@ -34,6 +35,8 @@ pub enum ImportMsg {
 pub struct ImportJob {
     pub rx: Receiver<ImportMsg>,
     pub progress: ImportProgress,
+    /// When this batch started (used for speed / remaining-time estimates).
+    pub started: Instant,
     /// True when this batch was recovered after a crash / quit.
     pub resuming: bool,
     /// Files rejected before queueing (unsupported formats).
@@ -472,6 +475,7 @@ impl App {
         self.import_job = Some(ImportJob {
             rx,
             progress: ImportProgress { total, ..Default::default() },
+            started: Instant::now(),
             resuming,
             initial_failures,
             cancel,

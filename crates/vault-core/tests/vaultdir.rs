@@ -1,5 +1,5 @@
 use std::io::{Read, Seek, SeekFrom};
-use vault_core::{legacy, media, search, thumbnail::NoVideo, Error, ImportOptions, Library, MediaType};
+use vault_core::{legacy, media, search, thumbnail::NoVideo, Error, ImportOptions, ImportPhase, Library, MediaType};
 
 fn png(dir: &std::path::Path, name: &str, w: u32, h: u32) -> std::path::PathBuf {
     let p = dir.join(name);
@@ -275,13 +275,26 @@ fn lookahead_analysis_matches_each_file() {
     }
     // A missing source fails alone; the others keep their own metadata.
     files.insert(2, dir.path().join("clip9.mp4"));
-    let mut seen = Vec::new();
+    let mut starts = Vec::new();
+    let mut last = None;
     let res = media::import_files(&conn, &lib, &NamedThumbs, &files, &ImportOptions::default(), &mut |p| {
-        seen.push(p.filename)
+        if starts.last() != Some(&p.filename) {
+            starts.push(p.filename.clone());
+        }
+        last = Some(p);
     });
     assert_eq!(res.imported.len(), 6, "{:?}", res.failures);
     assert_eq!(res.failed, vec!["clip9.mp4".to_string()]);
-    assert_eq!(seen.len(), 7);
+    assert_eq!(
+        starts,
+        ["clip0.mp4", "clip1.mp4", "clip9.mp4", "clip2.mp4", "clip3.mp4", "clip4.mp4", "clip5.mp4"]
+            .map(String::from)
+            .to_vec()
+    );
+    let last = last.unwrap();
+    assert_eq!((last.total, last.done, last.failed), (7, 7, 1));
+    assert_eq!(last.batch_done, last.batch_total);
+    assert_eq!(last.batch_total, (0..6).map(|n| 3000 + n * 1000).sum::<u64>());
     for id in &res.imported {
         let item = media::get(&conn, id).unwrap().unwrap();
         let n: i64 = item.original_filename.trim_start_matches("clip").trim_end_matches(".mp4").parse().unwrap();
@@ -295,20 +308,39 @@ fn lookahead_analysis_matches_each_file() {
     }
 }
 
-/// Backend that asks the import to stop when it reaches `clip{stop_at}`.
-struct StopAt<'a> {
-    stop_at: usize,
-    cancel: &'a std::sync::atomic::AtomicBool,
-}
-impl vault_core::thumbnail::VideoBackend for StopAt<'_> {
-    fn probe(&self, path: &std::path::Path) -> vault_core::thumbnail::Probe {
-        if path.file_stem().unwrap().to_string_lossy() == format!("clip{}", self.stop_at) {
-            self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        Default::default()
-    }
-    fn thumbnail(&self, _: &std::path::Path) -> Option<Vec<u8>> {
-        Some(b"\xff\xd8thumb".to_vec())
+#[test]
+fn import_reports_byte_progress_for_each_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big.mp4");
+    let size: usize = (10 << 20) + 123;
+    std::fs::write(&src, vec![7u8; size]).unwrap();
+    for (name, lib) in [
+        ("vault", Library::create_vault(&dir.path().join("V"), "pw").unwrap()),
+        ("container", Library::create_container(&dir.path().join("C.pmvault"), "pw").unwrap()),
+        ("plain", Library::create_plain(&dir.path().join("P")).unwrap()),
+    ] {
+        let conn = lib.open_connection().unwrap();
+        let mut events = Vec::new();
+        let res = media::import_files(
+            &conn,
+            &lib,
+            &NoVideo,
+            std::slice::from_ref(&src),
+            &ImportOptions::default(),
+            &mut |p| events.push(p),
+        );
+        assert_eq!(res.imported.len(), 1, "{name}: {:?}", res.failures);
+        let expected = size as u64;
+        assert_eq!(events.iter().map(|p| p.batch_total).max(), Some(expected), "{name}");
+        assert!(
+            events
+                .iter()
+                .any(|p| p.phase == ImportPhase::Storing && p.file_done > 0 && p.file_done < expected),
+            "{name}: no intermediate byte progress"
+        );
+        let last = events.last().unwrap();
+        assert_eq!((last.file_done, last.batch_done), (expected, expected), "{name}");
+        assert_eq!((last.done, last.failed), (1, 0), "{name}");
     }
 }
 
@@ -328,21 +360,29 @@ fn cancelled_import_keeps_finished_files_and_forgets_the_rest() {
             .collect();
         let queued = media::enqueue_imports(&conn, &lib, &files, &ImportOptions::default()).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
-        let backend = StopAt { stop_at, cancel: &cancel };
-        let res = media::run_import_queue_cancellable(&conn, &lib, &backend, &queued.ids, &cancel, &mut |_| {});
+        // Stop deterministically when the worker reaches clip{stop_at}; the progress callback
+        // runs on the worker thread before that file is claimed.
+        let res = media::run_import_queue_cancellable(&conn, &lib, &NoVideo, &queued.ids, &cancel, &mut |p| {
+            if p.current == stop_at + 1 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
         assert!(res.failures.is_empty(), "{:?}", res.failures);
-        assert_eq!(res.imported.len() + res.cancelled, 6);
-        assert!(res.cancelled >= 6 - stop_at, "stop_at {stop_at}: {}", res.cancelled);
+        assert_eq!(res.imported.len(), stop_at, "stop_at {stop_at}");
+        assert_eq!(res.cancelled, 6 - stop_at, "stop_at {stop_at}");
         // Nothing is left to resume or retry, and no partial or orphan blob remains.
         let queue: i64 = conn.query_row("SELECT COUNT(*) FROM import_queue", [], |r| r.get(0)).unwrap();
         assert_eq!(queue, 0);
         assert!(media::resume_imports(&conn, &lib).unwrap().is_empty());
-        let blobs = all_files(&root.join("blobs")).len();
-        assert_eq!(blobs, res.imported.len() * 2, "stop_at {stop_at}");
+        let mut expected_blobs = res.imported.len();
         for id in &res.imported {
             let item = media::get(&conn, id).unwrap().unwrap();
             assert_eq!(lib.read_all(&item.file_path).unwrap().len(), 200_000);
+            if item.thumbnail_path.is_some() {
+                expected_blobs += 1;
+            }
         }
+        assert_eq!(all_files(&root.join("blobs")).len(), expected_blobs, "stop_at {stop_at}");
     }
 }
 

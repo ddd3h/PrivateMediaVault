@@ -10,7 +10,7 @@ use crate::vaultdir::{self, MasterKey};
 use crate::{db, migrate, Error, MediaType, Result, VaultPaths};
 use rusqlite::{params, Connection, OpenFlags};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -327,16 +327,29 @@ impl Library {
         kind: MediaType,
         cancel: &AtomicBool,
     ) -> Result<String> {
+        self.store_media_cancellable_with(conn, id, src, kind, cancel, &mut |_| {})
+    }
+
+    /// Like `store_media_cancellable`, and reports the plaintext bytes written so far.
+    pub fn store_media_cancellable_with(
+        &self,
+        conn: &Connection,
+        id: &str,
+        src: &Path,
+        kind: MediaType,
+        cancel: &AtomicBool,
+        on_bytes: &mut dyn FnMut(u64),
+    ) -> Result<String> {
         let open = || -> Result<CancelRead<'_, File>> { Ok(CancelRead { inner: File::open(src)?, cancel }) };
         match &*self.kind {
             Kind::Folder(_) => {
                 let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
                 let r = self.media_ref(id, kind, &ext);
-                atomic_write_from(&mut open()?, Path::new(&r))?;
+                atomic_write_from_with(&mut open()?, Path::new(&r), on_bytes)?;
                 Ok(r)
             }
             Kind::Container { .. } => {
-                self.put_blob(conn, id, &mut open()?)?;
+                self.put_blob_with(conn, id, &mut open()?, on_bytes)?;
                 Ok(format!("{REF_PREFIX}{id}"))
             }
             Kind::Vault { .. } => {
@@ -344,25 +357,40 @@ impl Library {
                 let size = f.inner.metadata()?.len();
                 let ext = src.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
                 let ext = ext.as_str();
-                self.store_stream(conn, id, &mut f, size, kind, ext)
+                self.store_stream_with(conn, id, &mut f, size, kind, ext, on_bytes)
             }
         }
     }
 
     /// Store media read from any stream (used when converting between library formats).
     pub fn store_stream(&self, conn: &Connection, id: &str, src: &mut dyn Read, size: u64, kind: MediaType, ext: &str) -> Result<String> {
+        self.store_stream_with(conn, id, src, size, kind, ext, &mut |_| {})
+    }
+
+    /// `store_stream` with a callback for the plaintext bytes written so far.
+    #[allow(clippy::too_many_arguments)]
+    pub fn store_stream_with(
+        &self,
+        conn: &Connection,
+        id: &str,
+        src: &mut dyn Read,
+        size: u64,
+        kind: MediaType,
+        ext: &str,
+        on_bytes: &mut dyn FnMut(u64),
+    ) -> Result<String> {
         match &*self.kind {
             Kind::Vault { dir, mk, .. } => {
-                vaultdir::put(dir, mk, id, src, size, CHUNK)?;
+                vaultdir::put_with_progress(dir, mk, id, src, size, CHUNK, on_bytes)?;
                 Ok(format!("{REF_PREFIX}{id}"))
             }
             Kind::Container { .. } => {
-                self.put_blob(conn, id, src)?;
+                self.put_blob_with(conn, id, src, on_bytes)?;
                 Ok(format!("{REF_PREFIX}{id}"))
             }
             Kind::Folder(_) => {
                 let r = self.media_ref(id, kind, ext);
-                atomic_write_from(src, Path::new(&r))?;
+                atomic_write_from_with(src, Path::new(&r), on_bytes)?;
                 Ok(r)
             }
         }
@@ -389,6 +417,10 @@ impl Library {
     }
 
     fn put_blob(&self, conn: &Connection, id: &str, f: &mut dyn Read) -> Result<()> {
+        self.put_blob_with(conn, id, f, &mut |_| {})
+    }
+
+    fn put_blob_with(&self, conn: &Connection, id: &str, f: &mut dyn Read, on_bytes: &mut dyn FnMut(u64)) -> Result<()> {
         self.drop_blob(conn, id)?;
         conn.execute("INSERT INTO blobs (id, size, complete) VALUES (?1, 0, 0)", [id])?;
         let result = (|| -> Result<u64> {
@@ -406,6 +438,7 @@ impl Library {
                 )?;
                 idx += 1;
                 total += n as u64;
+                on_bytes(total);
                 if idx as usize % BATCH_CHUNKS == 0 {
                     conn.execute_batch("COMMIT; BEGIN")?;
                 }
@@ -575,12 +608,29 @@ fn read_full(f: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {
 /// Write a sibling temp file, fsync it, then rename into place. A crash leaves either the
 /// old file or the complete new one, plus (at worst) a temp file that `recover` removes.
 fn atomic_write_from(src: &mut dyn Read, dst: &Path) -> Result<()> {
+    atomic_write_from_with(src, dst, &mut |_| {})
+}
+
+fn atomic_write_from_with(src: &mut dyn Read, dst: &Path, on_bytes: &mut dyn FnMut(u64)) -> Result<()> {
     let parent = dst.parent().ok_or_else(|| Error::Other("保存先が不正です".into()))?;
     std::fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".{}.pmv-tmp", uuid::Uuid::new_v4()));
     let result = (|| -> Result<()> {
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        io::copy(src, &mut out)?;
+        let mut buf = vec![0u8; CHUNK];
+        let mut total = 0u64;
+        loop {
+            let n = read_full(src, &mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            total += n as u64;
+            on_bytes(total);
+            if n < buf.len() {
+                break;
+            }
+        }
         out.sync_all()?;
         Ok(())
     })();

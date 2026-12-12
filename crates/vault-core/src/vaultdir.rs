@@ -197,6 +197,19 @@ fn seal_threads() -> usize {
 /// Encrypt `size` bytes from `src` into the blob called `name`. Written to a temp file and
 /// renamed, so a crash never leaves a readable half-file.
 pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64, chunk: usize) -> Result<()> {
+    put_with_progress(dir, mk, name, src, size, chunk, &mut |_| {})
+}
+
+/// `put` that reports the plaintext bytes written so far.
+pub fn put_with_progress(
+    dir: &Path,
+    mk: &MasterKey,
+    name: &str,
+    src: &mut dyn Read,
+    size: u64,
+    chunk: usize,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<()> {
     let path = blob_path(dir, name)?;
     fs::create_dir_all(path.parent().expect("shard dir"))?;
     let tmp = path.with_extension("bin.tmp");
@@ -214,6 +227,7 @@ pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64
         let batch = if n_chunks > 1 { seal_threads() } else { 1 };
         let mut buf = Zeroizing::new(vec![0u8; chunk * batch]);
         let mut idx = 0u64;
+        let mut written = 0u64;
         while idx < n_chunks {
             let count = (n_chunks - idx).min(batch as u64);
             let want = ((idx + count) * chunk as u64).min(size) - idx * chunk as u64;
@@ -242,6 +256,8 @@ pub fn put(dir: &Path, mk: &MasterKey, name: &str, src: &mut dyn Read, size: u64
             for part in sealed {
                 f.write_all(&part?)?;
             }
+            written += want as u64;
+            on_bytes(written);
             idx += count;
         }
         f.sync_all()?;
