@@ -13,3 +13,4 @@ Cargo.lock.bak
 dist-release/
 __pycache__/
 .serena/
+dist-libvlc/
