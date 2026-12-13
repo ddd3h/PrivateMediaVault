@@ -128,7 +128,7 @@ fn top_bar(app: &mut App, ctx: &Context) {
                 app.reload();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("🔒 ロック").clicked() {
+                if theme::icon_button(ui, theme::Icon::Lock, "ロック (⌘L)").clicked() {
                     app.lock(ui.ctx());
                 }
                 if ui.button("⚙").on_hover_text("設定 (⌘,)").clicked() {

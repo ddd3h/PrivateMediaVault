@@ -275,6 +275,8 @@ pub enum Icon {
     /// "use this frame as thumbnail"
     Thumbnail,
     Fullscreen,
+    /// lock the library
+    Lock,
 }
 
 /// 30x30 icon-only button; glyphs are drawn with shapes so they never depend on font coverage.
@@ -314,6 +316,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
                 pt.line_segment([corner, corner + Vec2::new(0.0, -sy * h)], st);
             }
         }
+        Icon::Lock => draw_lock(pt, c, 18.0, col),
     }
     resp.on_hover_text(tooltip)
 }
