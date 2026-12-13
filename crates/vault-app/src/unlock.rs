@@ -327,15 +327,19 @@ pub fn begin_create(app: &mut App, path: PathBuf, migrate_from: Option<PathBuf>,
     }
 }
 
-fn password_field(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool) -> egui::Response {
+/// Password input. The bool is true on the frame the user pressed Enter in it.
+fn password_field(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool) -> (egui::Response, bool) {
     let r = ui.add_sized(
         [WIDTH, 38.0],
         egui::TextEdit::singleline(text).password(true).hint_text(hint).margin(Vec2::new(12.0, 9.0)),
     );
-    if focus && ui.memory(|m| m.focused().is_none()) {
+    // Enter makes the field give up focus. Read that before taking focus back below,
+    // otherwise `lost_focus()` is already false again and Enter is never seen.
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if focus && !enter && ui.memory(|m| m.focused().is_none()) {
         r.request_focus();
     }
-    r
+    (r, enter)
 }
 
 fn back_button(app: &mut App, ui: &mut egui::Ui) {
@@ -354,10 +358,7 @@ fn password(app: &mut App, ui: &mut egui::Ui, path: &std::path::Path) {
     ui.label(RichText::new(file_name(path)).strong());
     ui.label(theme::muted(ui, "パスワードを入力してください").size(12.0));
     ui.add_space(12.0);
-    let enter = {
-        let r = password_field(ui, &mut app.unlock.password, "パスワード", true);
-        r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-    };
+    let (_, enter) = password_field(ui, &mut app.unlock.password, "パスワード", true);
     ui.add_space(10.0);
     if big_button(ui, "アンロック", true).clicked() || enter {
         let pw = std::mem::take(&mut app.unlock.password);
@@ -373,12 +374,9 @@ fn create(app: &mut App, ui: &mut egui::Ui, path: &std::path::Path, migrate_from
     ui.label(RichText::new(file_name(path)).strong());
     ui.label(theme::muted(ui, if migrate_from.is_some() { "移行先の新しいライブラリのパスワードを決めます" } else { "新しいライブラリのパスワードを決めます" }).size(12.0));
     ui.add_space(12.0);
-    password_field(ui, &mut app.unlock.password, &format!("パスワード({MIN_PASSWORD}文字以上)"), true);
+    let _ = password_field(ui, &mut app.unlock.password, &format!("パスワード({MIN_PASSWORD}文字以上)"), true);
     ui.add_space(6.0);
-    let enter = {
-        let r = password_field(ui, &mut app.unlock.confirm, "もう一度入力", false);
-        r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
-    };
+    let (_, enter) = password_field(ui, &mut app.unlock.confirm, "もう一度入力", false);
     ui.add_space(6.0);
     ui.label(RichText::new("パスワードを忘れると、データは復元できません。").color(Color32::from_rgb(250, 204, 21)).size(12.0));
     ui.add_space(10.0);
