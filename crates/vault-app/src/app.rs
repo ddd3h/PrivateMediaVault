@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use vault_core::thumbnail::{NoVideo, VideoBackend};
 use vault_core::{
@@ -99,6 +99,8 @@ pub struct App {
     pub rename_category: Option<(String, String)>,
     pub delete_confirm: Option<Vec<String>>,
     pub player: Option<player_view::PlayerView>,
+    /// GPU YUV renderer for video; `None` when unavailable (RGBA frames drawn by egui instead).
+    pub video_gl: Option<Arc<Mutex<crate::video_gl::VideoRenderer>>>,
     pub viewer: viewer::ViewerState,
     pub fullscreen: bool,
     pub updater: Option<crate::updater::Updater>,
@@ -153,6 +155,13 @@ impl App {
         if let Some(updater) = &updater {
             updater.check_at_launch();
         }
+        let video_gl = cc.gl.as_ref().and_then(|gl| match crate::video_gl::VideoRenderer::new(gl) {
+            Ok(r) => Some(Arc::new(Mutex::new(r))),
+            Err(e) => {
+                eprintln!("GPU video rendering unavailable, falling back to RGBA: {e}");
+                None
+            }
+        });
         let mut app = Self {
             ctx: cc.egui_ctx.clone(),
             branding: theme::Branding::new(&cc.egui_ctx),
@@ -185,6 +194,7 @@ impl App {
             rename_category: None,
             delete_confirm: None,
             player: None,
+            video_gl,
             viewer: Default::default(),
             fullscreen: false,
             updater,
@@ -589,7 +599,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.thumbs.poll(ctx);
         self.poll_import(ctx);
         busy::poll(self, ctx);
@@ -627,6 +637,19 @@ impl eframe::App for App {
         busy::show(self, ctx);
         if let Some(updater) = &self.updater {
             updater.set_busy(self.busy.is_some() || self.import_job.is_some());
+        }
+        // Playback ended (back, lock, error): wipe the last video frame from GPU memory.
+        if self.player.is_none() {
+            if let (Some(r), Some(gl)) = (&self.video_gl, frame.gl()) {
+                r.lock().unwrap().release(gl);
+            }
+        }
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.player = None;
+        if let (Some(r), Some(gl)) = (&self.video_gl, gl) {
+            r.lock().unwrap().destroy(gl);
         }
     }
 }

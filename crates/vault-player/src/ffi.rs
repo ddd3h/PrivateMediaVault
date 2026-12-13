@@ -110,8 +110,10 @@ impl Vlc {
                 .and_then(|p| Library::new(p).ok());
             let lib = Library::new(path).map_err(|e| e.to_string())?;
             let fns = Fns::load(&lib).map_err(|e| e.to_string())?;
+            // VAULT_VLC_VERBOSE=1 prints VLC's log (decoder, hardware decoding, chroma conversion) for diagnosis.
+            let log_level = if std::env::var("VAULT_VLC_VERBOSE").as_deref() == Ok("1") { "-vv" } else { "--quiet" };
             let args: Vec<CString> = [
-                "--quiet",
+                log_level,
                 "--no-stats",
                 "--no-osd",
                 "--no-video-title-show",

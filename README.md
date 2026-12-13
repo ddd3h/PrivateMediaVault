@@ -50,7 +50,9 @@ The original Electron version is kept in the git history.
 - **Organize** — categories, tags, favorites, star ratings and memos; drag media onto
   categories; batch edit tags, categories and ratings.
 - **Video playback** — play/pause, seek, keyboard shortcuts and fullscreen through the local
-  VLC installation. Capture the current frame as a custom thumbnail.
+  VLC installation. Video plays at its source resolution (4K and above); frames are converted
+  from YUV to RGB on the GPU. Press `I` to show the resolution and frame rate. Capture the
+  current frame as a custom thumbnail. Import stores the original file unchanged.
 - **Image viewer** — zoom, pan, rotate, fullscreen, and previous/next navigation.
 - **Thumbnails** — generated for images and videos (video thumbnails use libVLC), with
   resolution badges and lazy loading.

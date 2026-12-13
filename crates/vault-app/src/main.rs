@@ -10,6 +10,7 @@ mod thumbs;
 mod unlock;
 mod updater;
 mod util;
+mod video_gl;
 mod viewer;
 
 fn main() -> eframe::Result {
