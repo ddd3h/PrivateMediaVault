@@ -25,12 +25,17 @@ uniform sampler2D u_u;
 uniform sampler2D u_v;
 uniform vec4 u_coef;  // Rv, Gu, Gv, Bu
 uniform float u_luma; // 255 / 219 for limited-range luma
+uniform vec2 u_scale; // visible part of the frame (padding rows/columns excluded)
+uniform vec2 u_max;   // last visible luma texel centre
+uniform vec2 u_max_c; // last visible chroma texel centre
 in vec2 v_uv;
 out vec4 frag_color;
 void main() {
-    float y = u_luma * (texture(u_y, v_uv).r - 16.0 / 255.0);
-    float u = texture(u_u, v_uv).r - 128.0 / 255.0;
-    float v = texture(u_v, v_uv).r - 128.0 / 255.0;
+    vec2 uv = v_uv * u_scale;
+    vec2 uvc = min(uv, u_max_c);
+    float y = u_luma * (texture(u_y, min(uv, u_max)).r - 16.0 / 255.0);
+    float u = texture(u_u, uvc).r - 128.0 / 255.0;
+    float v = texture(u_v, uvc).r - 128.0 / 255.0;
     vec3 rgb = vec3(y + u_coef.x * v, y - u_coef.y * u - u_coef.z * v, y + u_coef.w * u);
     frag_color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }
@@ -43,6 +48,11 @@ pub struct VideoRenderer {
     tex_sizes: [(i32, i32); 3],
     u_coef: Option<glow::UniformLocation>,
     u_luma: Option<glow::UniformLocation>,
+    u_scale: Option<glow::UniformLocation>,
+    u_max: Option<glow::UniformLocation>,
+    u_max_c: Option<glow::UniformLocation>,
+    /// Visible-area crop of the current frame, see `vault_player::crop_uv`.
+    crop: [f32; 6],
     max_side: u32,
     bt709: bool,
     has_image: bool,
@@ -103,6 +113,9 @@ impl VideoRenderer {
             }
             let u_coef = gl.get_uniform_location(program, "u_coef");
             let u_luma = gl.get_uniform_location(program, "u_luma");
+            let u_scale = gl.get_uniform_location(program, "u_scale");
+            let u_max = gl.get_uniform_location(program, "u_max");
+            let u_max_c = gl.get_uniform_location(program, "u_max_c");
             gl.use_program(None);
             let max_side = gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(2048) as u32;
             Ok(Self {
@@ -112,6 +125,10 @@ impl VideoRenderer {
                 tex_sizes: [(0, 0); 3],
                 u_coef,
                 u_luma,
+                u_scale,
+                u_max,
+                u_max_c,
+                crop: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
                 max_side,
                 bt709: true,
                 has_image: false,
@@ -155,6 +172,10 @@ impl VideoRenderer {
             let [rv, gu, gv, bu] = yuv_coefficients(self.bt709);
             gl.uniform_4_f32(self.u_coef.as_ref(), rv, gu, gv, bu);
             gl.uniform_1_f32(self.u_luma.as_ref(), LUMA_SCALE);
+            let c = self.crop;
+            gl.uniform_2_f32(self.u_scale.as_ref(), c[0], c[1]);
+            gl.uniform_2_f32(self.u_max.as_ref(), c[2], c[3]);
+            gl.uniform_2_f32(self.u_max_c.as_ref(), c[4], c[5]);
             gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_vertex_array(None);
@@ -182,6 +203,7 @@ impl VideoRenderer {
             gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, old_align);
         }
         self.bt709 = uses_bt709(frame.width, frame.height);
+        self.crop = vault_player::crop_uv(frame.width, frame.height, frame.visible);
         self.has_image = true;
     }
 

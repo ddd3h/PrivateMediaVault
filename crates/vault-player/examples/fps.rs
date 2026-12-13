@@ -73,6 +73,7 @@ fn main() {
     let mut last_seq = 0u64;
     let mut skipped = 0u64;
     let (mut width, mut height, mut format) = (0, 0, None);
+    let mut visible = (0, 0);
     while start.elapsed() < Duration::from_secs(6) {
         if let Some(f) = p.take_frame() {
             let now = Instant::now();
@@ -89,6 +90,7 @@ fn main() {
             last_seq = f.seq;
             width = f.width;
             height = f.height;
+            visible = f.visible;
             format = Some(f.layout.format);
             recycler.recycle(f);
         }
@@ -103,7 +105,8 @@ fn main() {
         None => 0.0,
     };
     println!(
-        "output={width}x{height} {format:?} first_frame={first_after:?} frames={frames} in {secs:.1}s avg_fps={avg_fps:.1} max_gap={max_gap:?} skipped={skipped}"
+        "output={width}x{height} visible={}x{} {format:?} first_frame={first_after:?} frames={frames} in {secs:.1}s avg_fps={avg_fps:.1} max_gap={max_gap:?} skipped={skipped}",
+        visible.0, visible.1
     );
     p.set_paused(true);
     println!("snapshot jpeg bytes = {:?}", snapshot_jpeg(&p).map(|j| j.len()));

@@ -101,7 +101,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     if let Some(f) = pv.player.take_frame() {
         pv.last_seq = f.seq;
         pv.stats.on_frame(f.seq);
-        pv.video_size = Some([f.width, f.height]);
+        pv.video_size = Some([f.visible.0, f.visible.1]);
         pv.format = Some(f.layout.format);
         match (&pv.gpu, f.layout.format) {
             (Some(r), PixelFormat::I420) => r.lock().unwrap().submit(f, pv.recycler.clone()),

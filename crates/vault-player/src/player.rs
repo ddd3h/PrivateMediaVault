@@ -100,10 +100,30 @@ pub fn uses_bt709(width: u32, height: u32) -> bool {
 
 pub const LUMA_SCALE: f32 = 1.164383;
 
+/// Texture-coordinate scale and clamp limits that show only the `visible` part of a padded
+/// `width` x `height` I420 frame: `[scale_x, scale_y, max_x, max_y, chroma_max_x, chroma_max_y]`.
+/// The maxima sit on the centre of the last visible texel, so linear filtering never blends in
+/// padding (the chroma planes have half the texels, so their last visible texel differs).
+pub fn crop_uv(width: u32, height: u32, visible: (u32, u32)) -> [f32; 6] {
+    let (w, h) = (width as f32, height as f32);
+    let (vw, vh) = (visible.0 as f32, visible.1 as f32);
+    [
+        vw / w,
+        vh / h,
+        (vw - 0.5) / w,
+        (vh - 0.5) / h,
+        (vw / 2.0 - 0.5) / (w / 2.0),
+        (vh / 2.0 - 0.5) / (h / 2.0),
+    ]
+}
+
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub layout: Layout,
+    /// Part of the frame VLC filled, `(width, height)` in luma pixels. VLC asks for the coded
+    /// size (e.g. 1920x1088 for 1080p); rows and columns beyond this are padding left at zero.
+    pub visible: (u32, u32),
     pub data: Vec<u8>,
     pub seq: u64,
 }
@@ -126,7 +146,8 @@ impl Frame {
                 let [rv, gu, gv, bu] = yuv_coefficients(uses_bt709(w, h));
                 let (yp, up, vp) = (self.plane(0), self.plane(1), self.plane(2));
                 let (ys, cs) = (self.layout.planes[0].pitch as usize, self.layout.planes[1].pitch as usize);
-                let mut out = image::RgbImage::new(w, h);
+                let (vw, vh) = self.visible;
+                let mut out = image::RgbImage::new(vw, vh);
                 for (y, row) in out.rows_mut().enumerate() {
                     for (x, px) in row.enumerate() {
                         let l = LUMA_SCALE * (yp[y * ys + x] as f32 - 16.0);
@@ -144,7 +165,14 @@ impl Frame {
 
 impl Clone for Frame {
     fn clone(&self) -> Self {
-        Frame { width: self.width, height: self.height, layout: self.layout, data: self.data.clone(), seq: self.seq }
+        Frame {
+            width: self.width,
+            height: self.height,
+            layout: self.layout,
+            visible: self.visible,
+            data: self.data.clone(),
+            seq: self.seq,
+        }
     }
 }
 
@@ -267,7 +295,14 @@ unsafe extern "C" fn cb_unlock(opaque: Ptr, _: Ptr, _: *const *mut c_void) {
     let (Some(layout), Some(data)) = (st.layout, st.back.take()) else { return };
     st.seq += 1;
     // The finished buffer moves on without a memcpy; it is shown at display time.
-    let frame = Frame { width: layout.width, height: layout.height, layout, data, seq: st.seq };
+    let frame = Frame {
+        width: layout.width,
+        height: layout.height,
+        layout,
+        visible: (layout.width, layout.height),
+        data,
+        seq: st.seq,
+    };
     if st.keep_copy {
         st.keep = Some(frame.clone());
     }
@@ -434,10 +469,31 @@ impl Player {
     }
     /// Takes the newest displayed frame not taken yet (zero-copy hand-over).
     pub fn take_frame(&self) -> Option<Frame> {
-        unsafe { &*self.shared }.state.lock().unwrap().ready.take()
+        let mut frame = unsafe { &*self.shared }.state.lock().unwrap().ready.take()?;
+        self.apply_visible(&mut frame);
+        Some(frame)
     }
     pub fn current_frame(&self) -> Option<Frame> {
-        unsafe { &*self.shared }.state.lock().unwrap().keep.clone()
+        let mut frame = unsafe { &*self.shared }.state.lock().unwrap().keep.clone()?;
+        self.apply_visible(&mut frame);
+        Some(frame)
+    }
+    /// Visible size of the video as VLC reports it, once the video output exists.
+    pub fn visible_size(&self) -> Option<(u32, u32)> {
+        let (mut w, mut h): (c_uint, c_uint) = (0, 0);
+        let rc = unsafe { (self.vlc.fns.libvlc_video_get_size)(self.mp, 0, &mut w, &mut h) };
+        (rc == 0 && w > 0 && h > 0).then_some((w, h))
+    }
+    /// I420 frames only: record the area VLC really filled. Anything implausible keeps the full frame.
+    fn apply_visible(&self, frame: &mut Frame) {
+        if frame.layout.format != PixelFormat::I420 {
+            return;
+        }
+        if let Some((w, h)) = self.visible_size() {
+            if w <= frame.width && h <= frame.height {
+                frame.visible = (w, h);
+            }
+        }
     }
 }
 
@@ -615,7 +671,7 @@ mod tests {
             let p = layout.planes[i];
             data[p.offset..p.offset + (p.pitch * p.lines) as usize].fill(val);
         }
-        Frame { width: w, height: h, layout, data, seq: 1 }
+        Frame { width: w, height: h, layout, visible: (w, h), data, seq: 1 }
     }
 
     fn close(a: [u8; 3], b: [u8; 3]) -> bool {
@@ -647,6 +703,30 @@ mod tests {
     }
 
     #[test]
+    fn to_rgb_crops_to_visible() {
+        let mut f = solid(1280, 720, 235, 128, 128);
+        f.visible = (1272, 700);
+        let img = f.to_rgb().unwrap();
+        assert_eq!(img.dimensions(), (1272, 700));
+    }
+
+    #[test]
+    fn crop_uv_full_frame_is_identity_scale() {
+        let c = crop_uv(1920, 1080, (1920, 1080));
+        assert_eq!(c[0], 1.0);
+        assert_eq!(c[1], 1.0);
+    }
+
+    #[test]
+    fn crop_uv_excludes_padding_rows() {
+        let c = crop_uv(1920, 1088, (1920, 1080));
+        assert!((c[1] - 1080.0 / 1088.0).abs() < 1e-6);
+        assert!((c[3] - 1079.5 / 1088.0).abs() < 1e-6);
+        assert!((c[5] - 539.5 / 544.0).abs() < 1e-6);
+        assert_eq!(c[0], 1.0);
+    }
+
+    #[test]
     fn callbacks_publish_at_display_and_recycle() {
         let shared = Arc::new(Shared::new(VideoOutput::I420 { max_side: 16384 }));
         let mut opaque: Ptr = Arc::as_ptr(&shared) as Ptr;
@@ -675,6 +755,7 @@ mod tests {
         unsafe { cb_display(opaque, std::ptr::null_mut()) };
         let frame = take(&shared).expect("frame after display");
         assert_eq!((frame.width, frame.height, frame.seq), (64, 32, 1));
+        assert_eq!(frame.visible, (64, 32));
         assert_eq!(frame.data[0], 7);
         let ptr = frame.data.as_ptr();
 

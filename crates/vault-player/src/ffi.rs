@@ -53,6 +53,7 @@ vlc_fns! {
     libvlc_media_player_get_state: fn(Ptr) -> c_int,
     libvlc_audio_set_volume: fn(Ptr, c_int) -> c_int,
     libvlc_audio_set_mute: fn(Ptr, c_int),
+    libvlc_video_get_size: fn(Ptr, c_uint, *mut c_uint, *mut c_uint) -> c_int,
     libvlc_video_set_callbacks: fn(Ptr, LockCb, UnlockCb, DisplayCb, Ptr),
     libvlc_video_set_format_callbacks: fn(Ptr, SetupCb, CleanupCb),
 }

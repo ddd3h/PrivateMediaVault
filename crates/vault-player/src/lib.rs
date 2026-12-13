@@ -9,6 +9,6 @@ mod player;
 
 pub use ffi::Vlc;
 pub use player::{
-    frame_to_jpeg, output_size, plane_layout, snapshot_jpeg, uses_bt709, yuv_coefficients, Frame, Layout, PixelFormat,
-    Plane, Player, Recycler, VideoOutput, VlcVideoBackend, LUMA_SCALE,
+    crop_uv, frame_to_jpeg, output_size, plane_layout, snapshot_jpeg, uses_bt709, yuv_coefficients, Frame, Layout,
+    PixelFormat, Plane, Player, Recycler, VideoOutput, VlcVideoBackend, LUMA_SCALE,
 };
