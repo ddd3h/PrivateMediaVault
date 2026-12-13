@@ -139,7 +139,12 @@ pub fn show(app: &mut App, ctx: &Context) {
                     });
                 if let Err(e) = &app.vlc {
                     ui.add_space(14.0);
-                    ui.label(RichText::new(format!("動画再生は無効: {e}")).color(Color32::from_rgb(250, 204, 21)).size(12.0));
+                    let msg = if vault_player::install::RELEASE.is_published() {
+                        format!("動画再生は無効: {e}。動画を開くと libVLC をダウンロードできます。")
+                    } else {
+                        format!("動画再生は無効: {e}")
+                    };
+                    ui.label(RichText::new(msg).color(Color32::from_rgb(250, 204, 21)).size(12.0));
                 }
             });
         });

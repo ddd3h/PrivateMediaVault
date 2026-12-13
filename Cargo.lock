@@ -3799,6 +3799,8 @@ version = "0.2.8"
 dependencies = [
  "image",
  "libloading",
+ "sha2",
+ "tempfile",
  "vault-core",
 ]
 

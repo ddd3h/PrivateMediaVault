@@ -60,6 +60,8 @@ vlc_fns! {
 pub struct Vlc {
     _core: Option<Library>,
     _lib: Library,
+    /// The libvlc.dylib that was loaded.
+    pub path: PathBuf,
     pub fns: Fns,
     pub instance: Ptr,
 }
@@ -77,6 +79,9 @@ fn candidates() -> Vec<PathBuf> {
             // .app/Contents/MacOS/<exe> -> ../Frameworks/libvlc.dylib
             v.push(dir.join("../Frameworks/libvlc.dylib"));
         }
+    }
+    if let Some(p) = crate::install::installed_lib() {
+        v.push(p);
     }
     v.push("/Applications/VLC.app/Contents/MacOS/lib/libvlc.dylib".into());
     v
@@ -96,7 +101,7 @@ impl Vlc {
             }
             return Self::open(&lib_path).map(Arc::new);
         }
-        Err("libvlc not found (install VLC.app or bundle libvlc)".into())
+        Err("libVLC が見つかりません".into())
     }
 
     fn open(path: &Path) -> Result<Vlc, String> {
@@ -129,7 +134,23 @@ impl Vlc {
             if instance.is_null() {
                 return Err("libvlc_new failed".into());
             }
-            Ok(Vlc { _core: core, _lib: lib, fns, instance })
+            Ok(Vlc { _core: core, _lib: lib, path: path.to_path_buf(), fns, instance })
+        }
+    }
+}
+
+impl Vlc {
+    /// Where the loaded libVLC comes from, for the settings screen.
+    pub fn source_label(&self) -> String {
+        let downloaded = crate::install::base_dir().is_some_and(|b| self.path.starts_with(b));
+        if downloaded {
+            format!("ダウンロード版 libVLC {}", crate::install::RELEASE.version)
+        } else if self.path.to_string_lossy().contains("/VLC.app/") {
+            "VLC.app".into()
+        } else if self.path.to_string_lossy().contains("/Frameworks/") {
+            "アプリ同梱".into()
+        } else {
+            self.path.display().to_string()
         }
     }
 }

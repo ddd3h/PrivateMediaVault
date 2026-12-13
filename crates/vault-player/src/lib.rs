@@ -4,6 +4,7 @@
 //! on-screen playback (converted to RGB on the GPU) and RGBA for thumbnails.
 
 mod ffi;
+pub mod install;
 mod player;
 
 pub use ffi::Vlc;

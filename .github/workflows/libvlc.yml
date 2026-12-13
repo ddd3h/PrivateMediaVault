@@ -1,0 +1,42 @@
+name: libVLC package
+
+on:
+  push:
+    tags: ["libvlc-*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: libvlc-package
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-15
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test packaging scripts
+        run: python3 -m unittest discover -s scripts/tests
+      - name: Build libVLC archive
+        run: python3 scripts/package-libvlc.py --version "${TAG#libvlc-}" --out dist-libvlc
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A prerelease never becomes "latest", so the app's update feed is unaffected.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-libvlc/*.tar.gz dist-libvlc/*.tar.xz dist-libvlc/*.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+              --title "libVLC ${TAG#libvlc-} (Apple Silicon)" --notes-file dist-libvlc/NOTES.md \
+              dist-libvlc/*.tar.gz dist-libvlc/*.tar.xz dist-libvlc/*.sha256
+          fi

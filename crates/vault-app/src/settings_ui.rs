@@ -22,6 +22,7 @@ pub struct SettingsState {
 }
 
 enum Act {
+    InstallVlc,
     OpenOther(bool),
     CreateNew,
     ChangePassword,
@@ -181,6 +182,26 @@ pub fn show(app: &mut App, ctx: &Context) {
                     }
                 });
                 ui.add_space(8.0);
+                section(ui, "動画再生 (libVLC)", |ui| {
+                    match &app.vlc {
+                        Ok(vlc) => {
+                            ui.label(format!("使用中: {}", vlc.source_label()));
+                        }
+                        Err(_) => {
+                            ui.label("libVLC が見つかりません。動画は再生できません。");
+                            ui.add_space(6.0);
+                            if vault_player::install::RELEASE.is_published() {
+                                let busy = app.vlc_setup.running();
+                                if ui.add_enabled(!busy, egui::Button::new("libVLC をダウンロードしてインストール…")).clicked() {
+                                    acts.push(Act::InstallVlc);
+                                }
+                            } else {
+                                ui.label(theme::muted(ui, "/Applications に VLC.app をインストールしてから、アプリを再起動してください。").size(12.0));
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
                 if let Some(updater) = &app.updater {
                     section(ui, "アップデート", |ui| {
                         let mut automatic = updater.automatic();
@@ -202,6 +223,7 @@ pub fn show(app: &mut App, ctx: &Context) {
     for a in acts {
         match a {
             Act::Theme => app.toggle_theme(ctx),
+            Act::InstallVlc => app.vlc_setup.ask(None),
             Act::Remember(on) => app.set_remember(on),
             Act::Optimize => {
                 if app.import_job.is_some() {

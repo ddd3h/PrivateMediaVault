@@ -49,8 +49,8 @@ The original Electron version is kept in the git history.
   `width:>=1920`, `rating:>=4`, `date:2025..2026`.
 - **Organize** — categories, tags, favorites, star ratings and memos; drag media onto
   categories; batch edit tags, categories and ratings.
-- **Video playback** — play/pause, seek, keyboard shortcuts and fullscreen through the local
-  VLC installation. Video plays at its source resolution (4K and above); frames are converted
+- **Video playback** — play/pause, seek, keyboard shortcuts and fullscreen through VLC.app or
+  a downloaded libVLC. Video plays at its source resolution (4K and above); frames are converted
   from YUV to RGB on the GPU. Press `I` to show the resolution and frame rate. Capture the
   current frame as a custom thumbnail. Import stores the original file unchanged.
 - **Image viewer** — zoom, pan, rotate, fullscreen, and previous/next navigation.
@@ -139,7 +139,7 @@ flowchart TB
     UI --> Core
     UI --> Player
     UI --> Updater
-    Player --> VLC["VLC<br/>/Applications/VLC.app"]
+    Player --> VLC["VLC<br/>/Applications/VLC.app or downloaded libVLC"]
 
     Core --> Container["Single-file .pmvault"]
     Core --> Vault["Encrypted folder"]
@@ -216,7 +216,7 @@ mount point.
 
 - macOS 12 Monterey or later
 - Apple Silicon (arm64)
-- [VLC](https://www.videolan.org/vlc/) installed at `/Applications/VLC.app` for video playback
+- Video playback uses [VLC](https://www.videolan.org/vlc/) at `/Applications/VLC.app` if installed; otherwise the app offers to download libVLC 3.0.24 from this project's GitHub releases, verified by SHA-256
 - Rust stable and Xcode Command Line Tools to build from source
 - Python 3.12 only for packaging and release scripts
 
@@ -331,7 +331,7 @@ See [docs/releases.md](docs/releases.md) for the full release process.
 ## Limitations
 
 - macOS is the supported platform; there is no iOS, Windows or Linux release.
-- Video playback requires a local VLC installation. The rest of the app still works without it.
+- Video playback uses a local VLC installation or the libVLC download offered by the app. The rest of the app still works without it.
 - The UI is currently Japanese.
 - AI tagging, OCR, face recognition, vector search and other Phase 2/3 features are not
   implemented yet.

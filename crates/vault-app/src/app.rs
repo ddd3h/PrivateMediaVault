@@ -101,6 +101,8 @@ pub struct App {
     pub player: Option<player_view::PlayerView>,
     /// GPU YUV renderer for video; `None` when unavailable (RGBA frames drawn by egui instead).
     pub video_gl: Option<Arc<Mutex<crate::video_gl::VideoRenderer>>>,
+    /// libVLC download dialog and job.
+    pub vlc_setup: crate::vlc_setup::VlcSetup,
     pub viewer: viewer::ViewerState,
     pub fullscreen: bool,
     pub updater: Option<crate::updater::Updater>,
@@ -195,6 +197,7 @@ impl App {
             delete_confirm: None,
             player: None,
             video_gl,
+            vlc_setup: Default::default(),
             viewer: Default::default(),
             fullscreen: false,
             updater,
@@ -564,6 +567,11 @@ impl App {
         let Some(item) = self.items.iter().find(|m| m.id == id).cloned() else { return };
         match item.media_type {
             vault_core::MediaType::Video => {
+                if self.vlc.is_err() {
+                    // No libVLC yet: offer to download it, then open this video.
+                    self.vlc_setup.ask(Some(id.to_string()));
+                    return;
+                }
                 self.player = player_view::PlayerView::open(self, &item);
                 if self.player.is_some() {
                     self.screen = Screen::Player(id.to_string());
@@ -633,6 +641,7 @@ impl eframe::App for App {
             Screen::Viewer(id) => viewer::show(self, ctx, &id),
         }
         dialogs::show_all(self, ctx);
+        crate::vlc_setup::show(self, ctx);
         settings_ui::show(self, ctx);
         busy::show(self, ctx);
         if let Some(updater) = &self.updater {

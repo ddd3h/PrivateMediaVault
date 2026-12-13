@@ -11,6 +11,7 @@ mod unlock;
 mod updater;
 mod util;
 mod video_gl;
+mod vlc_setup;
 mod viewer;
 
 fn main() -> eframe::Result {

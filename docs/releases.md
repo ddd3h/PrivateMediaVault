@@ -6,7 +6,7 @@ Apple Silicon / macOS 12 以降に対応。Sparkle 2.10.1 が起動時と1時間
 手動確認でき、設定の「アップデート」で自動更新を無効にできる。
 取り込み・移行中に更新の再起動が要求された場合は、処理完了まで延期する。
 
-通信先は GitHub Releases の更新フィードと配布ファイルのみ。システムプロファイルの
+通信先は GitHub Releases の更新フィードと配布ファイルのみ（libVLC アーカイブは同意後にのみ取得）。システムプロファイルの
 送信は無効。メディア、パスワード、検索語、ライブラリの場所は送信しない。
 開発用の `cargo run` では更新を開始しない。
 
@@ -44,7 +44,7 @@ gh secret set SPARKLE_PRIVATE_KEY --repo ddd3h/PrivateMediaVault < /tmp/pmv-spar
 フィードが未公開ファイルを参照することはない。
 
 既存の v0.2.0 には更新機能がないので、更新対応版を一度だけ DMG から手動でインストールする。
-以降は自動更新される。VLC は従来どおり `/Applications/VLC.app` に別途必要。
+以降は自動更新される。VLC.app は任意。アプリが libVLC をダウンロードできるため、なくても動画を再生できる。
 アプリの署名は従来と同じ ad-hoc 署名で、Apple の公証は行っていない。
 
 ## 検証
@@ -59,3 +59,26 @@ macOS では古い更新対応版と、新しい署名済み配布物を使っ�
 
 仕様の参照: [Sparkle の設定](https://sparkle-project.org/documentation/customization/)、
 [更新の配信](https://sparkle-project.org/documentation/publishing/)。
+
+## libVLC の配布
+
+動画再生には libVLC が必要。アプリは `/Applications/VLC.app` があればそれを使い、
+なければ libVLC のダウンロードを提案する。ダウンロードはユーザーが同意した場合
+（動画を VLC なしで開いたとき、または設定から）だけ行い、`libvlc-<version>` の
+プレリリースから取得する。`crates/vault-player/src/install.rs` に固定した SHA-256 で
+検証し、`~/Library/Application Support/private-media-vault/libvlc/<version>/` に
+インストールする。`/Applications/VLC.app` が存在すれば従来どおりそちらも使える。
+
+VLC 公式の arm64 DMG を改変せずに再配布する。ライセンスは GPLv2+ / LGPLv2.1+。
+ライセンス本文はアーカイブ内の `licenses/` にあり、対応するソース（VLC のソース tarball）は
+同じリリースに添付する。
+
+### 新しい libVLC バージョンを配布する手順
+
+1. `scripts/package-libvlc.py` の `VLC_RELEASES` に版と、VideoLAN の `.sha256` ファイルの
+   2 つの SHA-256 値を追加する。
+2. タグ `libvlc-<version>` を push する。例: `git tag libvlc-3.0.24 && git push origin libvlc-3.0.24`
+3. `libVLC package` ワークフローが、アーカイブ、VLC のソース tarball、NOTES を添付した
+   プレリリースを作る。プレリリースは Latest にしない。
+4. リリースノートの `RELEASE` スニペットを `crates/vault-player/src/install.rs` に貼る。
+5. 通常どおりアプリをリリースする。

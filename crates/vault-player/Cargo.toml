@@ -7,3 +7,7 @@ edition.workspace = true
 vault-core = { path = "../vault-core" }
 libloading = "0.8"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"
