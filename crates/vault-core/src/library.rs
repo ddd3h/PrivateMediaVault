@@ -527,6 +527,32 @@ impl Library {
         Ok(Self { kind: Arc::new(Kind::Container { path: path.clone(), key }) })
     }
 
+    /// Check the password against the open library without changing it or running recovery.
+    /// Plain folder libraries have no password and always return `Ok(false)`.
+    pub fn verify_password(&self, password: &str) -> Result<bool> {
+        match &*self.kind {
+            Kind::Folder(_) => Ok(false),
+            Kind::Vault { dir, .. } => match vaultdir::unlock(dir, password) {
+                Ok(_) => Ok(true),
+                Err(Error::BadPassword) => Ok(false),
+                Err(e) => Err(e),
+            },
+            Kind::Container { path, .. } => {
+                let key = passphrase(password);
+                let _guard = sqlcipher_lock();
+                let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+                unlock_connection(&conn, &key)?;
+                let result = match verify_key(&conn) {
+                    Ok(()) => Ok(true),
+                    Err(Error::BadPassword) => Ok(false),
+                    Err(e) => Err(e),
+                };
+                drop(conn);
+                result
+            }
+        }
+    }
+
     // ---- reading ----------------------------------------------------------------------------
 
     pub fn read_all(&self, file_ref: &str) -> Result<Vec<u8>> {

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/vault-core", "crates/vault-player", "crates/vault-app"]
+members = ["crates/vault-core", "crates/vault-player", "crates/vault-web", "crates/vault-app"]
 
 [workspace.package]
-version = "0.2.9"
+version = "0.2.10"
 edition = "2021"
 license = "MIT"
 

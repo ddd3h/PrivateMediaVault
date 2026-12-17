@@ -2,6 +2,7 @@ mod app;
 mod busy;
 mod dialogs;
 mod home;
+mod lan;
 mod menu;
 mod player_view;
 mod settings_ui;

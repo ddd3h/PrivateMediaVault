@@ -97,6 +97,7 @@ pub fn start_change_password(app: &mut App, new_password: String) {
     }
     let Some(lib) = app.library.clone() else { return };
     // Rekeying a single file needs it to itself: release every other handle first.
+    app.lan.stop();
     app.player = None;
     if let Some(conn) = app.conn.take() {
         let _ = vault_core::db::close_connection(conn);

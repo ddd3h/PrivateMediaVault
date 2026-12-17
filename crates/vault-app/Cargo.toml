@@ -10,6 +10,8 @@ path = "src/main.rs"
 [dependencies]
 vault-core = { path = "../vault-core" }
 vault-player = { path = "../vault-player" }
+vault-web = { path = "../vault-web" }
+qrcode = { version = "0.14", default-features = false }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
 egui = "0.31"
 rfd = "0.15"

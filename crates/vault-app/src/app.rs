@@ -106,6 +106,8 @@ pub struct App {
     pub viewer: viewer::ViewerState,
     pub fullscreen: bool,
     pub updater: Option<crate::updater::Updater>,
+    /// Local-network HTTPS site for watching videos on a phone.
+    pub lan: crate::lan::LanShare,
     menu: crate::menu::AppMenu,
 }
 
@@ -201,6 +203,7 @@ impl App {
             viewer: Default::default(),
             fullscreen: false,
             updater,
+            lan: Default::default(),
             menu: crate::menu::AppMenu::install(&cc.egui_ctx),
         };
         app.unlock.remembered = app.remembered_library();
@@ -257,6 +260,7 @@ impl App {
 
     /// Open a library that is already unlocked (password accepted / folder mounted).
     pub fn open_library(&mut self, lib: Library) -> Result<(), String> {
+        self.lan.stop();
         let conn = lib.open_connection().map_err(|e| e.to_string())?;
         lib.recover(&conn).map_err(|e| e.to_string())?;
         self.thumbs.set_library(Some(lib.clone()));
@@ -299,6 +303,7 @@ impl App {
             .as_ref()
             .and_then(|conn| media::failed_import_count(conn).ok())
             .unwrap_or(0) as usize;
+        self.lan.start(&lib);
         Ok(())
     }
 
@@ -325,6 +330,7 @@ impl App {
         }
         self.player = None; // 1. stop playback
         self.viewer = Default::default();
+        self.lan.stop(); // stop LAN sharing and its DB connections before closing the library
         if let Some(conn) = self.conn.take() {
             let _ = db::close_connection(conn); // 2. close DB
         }
@@ -656,6 +662,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.lan.stop();
         self.player = None;
         if let (Some(r), Some(gl)) = (&self.video_gl, gl) {
             r.lock().unwrap().destroy(gl);

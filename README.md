@@ -62,6 +62,10 @@ The original Electron version is kept in the git history.
   library formats.
 - **Automatic updates** — Sparkle 2.10.1 checks signed releases from GitHub; automatic checks
   can be disabled in Settings.
+- **Phone access on the local network** — while an encrypted library is unlocked, a
+  password-protected HTTPS site serves the video list and browser playback on the local
+  network. The library screen shows the URL and a QR code. The site stops when the library
+  locks or the app quits.
 - **Light and dark themes** — the dark theme is the default.
 
 ---
@@ -71,7 +75,17 @@ The original Electron version is kept in the git history.
 Privacy is the main feature, not an add-on.
 
 - **Local only.** Media, thumbnails, metadata, search indexes and passwords never leave
-  the Mac. There is no account, sync service, analytics or crash reporting.
+  the Mac or your local network. There is no account, sync service, analytics or crash
+  reporting.
+- **Local-network HTTPS site.** While an encrypted library is unlocked, a local HTTPS server
+  lets a phone on the same local network browse videos and play them. It requires the
+  library password; the password is verified against the library and never stored. Login
+  sessions and throttling counters live only in memory, and no access log is kept. The
+  server stops when the library locks or the app quits. Plain (unencrypted) folder libraries
+  are not published. The self-signed certificate (`lan-cert.der`, `lan-key.der`) is generated
+  locally and kept in the app's Application Support folder; on first visit the phone shows a
+  certificate warning to accept. The connection is encrypted, but the certificate is not
+  issued by a public CA.
 - **No history by design.** The database has no play history, search history, recent-items
   table or access log. Locking also removes the app's macOS Recent Documents entries.
 - **Passwords are never stored.** An encrypted folder stores a random master key wrapped by
@@ -80,9 +94,11 @@ Privacy is the main feature, not an add-on.
 - **Settings stay on the internal SSD.** Window bounds, theme and other UI preferences live
   in `~/Library/Application Support/private-media-vault/settings.json`. Media and databases
   live in the library you choose.
-- **The app makes no network request except the updater.** Sparkle contacts GitHub
+- **The app makes no outbound network request except the updater.** Sparkle contacts GitHub
   Releases for signed update feeds and downloads. It does not send media, passwords,
-  search terms or library paths. `cargo run` builds do not enable the updater.
+  search terms or library paths. `cargo run` builds do not enable the updater. The local
+  HTTPS site only accepts connections from the local network and does not contact any
+  external service.
 
 The distributed app is ad-hoc signed and **not notarized** by Apple. On first launch macOS
 may require right-click → **Open**. The source is available so you can build it yourself.
@@ -133,13 +149,16 @@ flowchart TB
         UI["vault-app<br/>egui UI · menus · settings"]
         Core["vault-core<br/>libraries · DB · import · search"]
         Player["vault-player<br/>libVLC wrapper"]
+        Web["vault-web<br/>local HTTPS site"]
         Updater["Updater<br/>Sparkle bridge"]
     end
 
     UI --> Core
     UI --> Player
+    UI --> Web
     UI --> Updater
     Player --> VLC["VLC<br/>/Applications/VLC.app or downloaded libVLC"]
+    Phone["Phone browser"] -.->|"HTTPS + library password"| Web
 
     Core --> Container["Single-file .pmvault"]
     Core --> Vault["Encrypted folder"]
@@ -152,6 +171,7 @@ flowchart TB
 | --- | --- |
 | `vault-core` | Encryption, SQLCipher schema, media import queue, search, migrations, library formats |
 | `vault-player` | Rust wrapper around libVLC for video playback and frame capture |
+| `vault-web` | Local-network HTTPS site for the video list, thumbnails and ranged video streaming |
 | `vault-app` | egui application, unlock flow, library UI, settings, macOS menu and updater |
 
 The core has no GUI dependencies and is covered by integration tests. Library operations
@@ -262,8 +282,14 @@ for the macOS packaging, signing and Sparkle update workflow.
 4. **Search.** Type free text or field filters such as `tag:travel type:video width:>=1920`.
 5. **View.** Click a video to play it through VLC, or an image to open the viewer. Press
    `F` to toggle fullscreen; `Esc` exits fullscreen or returns to the library.
-6. **Lock.** Use the lock button or `⌘L`. Playback stops, the database closes, caches and
-   Recent Documents are cleared, and the unlock screen returns.
+6. **Watch on a phone (optional).** With an encrypted library unlocked, the library screen
+   shows a URL and QR code. Scan the QR code with the phone (same local network), accept the
+   self-signed certificate warning on first visit, and sign in with the library password.
+   The site lists only videos and supports in-browser playback and seeking. Allow incoming
+   connections if macOS asks about the firewall.
+7. **Lock.** Use the lock button or `⌘L`. Playback stops, the local HTTPS site stops its DB
+   connections, the database closes, caches and Recent Documents are cleared, and the unlock
+   screen returns.
 
 The runtime UI is Japanese; this README is in English.
 
@@ -275,6 +301,7 @@ The runtime UI is Japanese; this README is in English.
 crates/
   vault-core/     Encryption, database, import queue, search, migrations
   vault-player/   libVLC wrapper for video playback
+  vault-web/      Local-network HTTPS site (login, video list, thumbnails, range streaming)
   vault-app/      egui UI, unlock flow, settings, macOS menu, updater
 resources/
   icons/          Source app icon and generated icon set
@@ -286,7 +313,8 @@ docs/
   images/         README screenshots and logo
 ```
 
-There is no JavaScript runtime, local web server or Electron dependency in the application.
+There is no JavaScript runtime or Electron dependency in the application. The local
+network HTTPS server is implemented in Rust (`vault-web`) only while a library is unlocked.
 
 ---
 
@@ -301,6 +329,9 @@ The core test suite covers:
 - import round trips, interrupted-import resume and failed-import retry
 - library migration and conversion
 - SQLCipher page-size handling around format conversion
+- password verification against all three library formats
+- local HTTPS site authentication, throttling, video-only listing, byte-range streaming
+  and certificate persistence
 
 Run it with:
 
@@ -315,7 +346,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.6`
+- Version: `0.2.10`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in
@@ -331,6 +362,13 @@ See [docs/releases.md](docs/releases.md) for the full release process.
 ## Limitations
 
 - macOS is the supported platform; there is no iOS, Windows or Linux release.
+- The phone site is read-only, serves videos only, and has no search or category filters.
+  Playback depends on the phone browser's codecs (for example MP4/MOV H.264/HEVC usually
+  play in Safari; MKV/AVI/WMV generally do not); media is not transcoded.
+- The phone site uses a self-signed certificate; the first visit requires accepting a
+  certificate warning. If the Mac's LAN IP changes, the certificate is regenerated and the
+  phone must accept the warning again. Plain folder libraries are not published because
+  they have no password.
 - Video playback uses a local VLC installation or the libVLC download offered by the app. The rest of the app still works without it.
 - The UI is currently Japanese.
 - AI tagging, OCR, face recognition, vector search and other Phase 2/3 features are not

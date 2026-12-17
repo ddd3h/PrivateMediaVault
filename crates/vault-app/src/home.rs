@@ -39,6 +39,10 @@ pub fn show(app: &mut App, ctx: &Context) {
     bottom_bar(app, ctx);
 
     egui::CentralPanel::default().frame(theme::central_frame(ctx)).show(ctx, |ui| {
+        if app.lan.url().is_some() || app.lan.error.is_some() {
+            app.lan.show_banner(ui, ctx);
+            ui.add_space(10.0);
+        }
         if app.items.is_empty() {
             empty_state(ui, !app.applied_query.is_empty());
             return;
