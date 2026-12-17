@@ -39,10 +39,6 @@ pub fn show(app: &mut App, ctx: &Context) {
     bottom_bar(app, ctx);
 
     egui::CentralPanel::default().frame(theme::central_frame(ctx)).show(ctx, |ui| {
-        if app.lan.url().is_some() || app.lan.error.is_some() {
-            app.lan.show_banner(ui, ctx);
-            ui.add_space(10.0);
-        }
         if app.items.is_empty() {
             empty_state(ui, !app.applied_query.is_empty());
             return;
@@ -134,6 +130,11 @@ fn top_bar(app: &mut App, ctx: &Context) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::icon_button(ui, theme::Icon::Lock, "ロック (⌘L)").clicked() {
                     app.lock(ui.ctx());
+                }
+                if app.lan.available()
+                    && theme::icon_button(ui, theme::Icon::Phone, "スマホから見る").clicked()
+                {
+                    app.lan.open = true;
                 }
                 if ui.button("⚙").on_hover_text("設定 (⌘,)").clicked() {
                     app.settings_ui.open = true;

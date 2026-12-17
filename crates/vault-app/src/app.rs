@@ -649,6 +649,11 @@ impl eframe::App for App {
         dialogs::show_all(self, ctx);
         crate::vlc_setup::show(self, ctx);
         settings_ui::show(self, ctx);
+        if self.screen == Screen::Home {
+            self.lan.show_window(ctx);
+        } else {
+            self.lan.open = false;
+        }
         busy::show(self, ctx);
         if let Some(updater) = &self.updater {
             updater.set_busy(self.busy.is_some() || self.import_job.is_some());

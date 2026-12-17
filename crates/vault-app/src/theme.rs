@@ -277,6 +277,8 @@ pub enum Icon {
     Fullscreen,
     /// lock the library
     Lock,
+    /// phone access popup
+    Phone,
 }
 
 /// 30x30 icon-only button; glyphs are drawn with shapes so they never depend on font coverage.
@@ -317,6 +319,14 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
             }
         }
         Icon::Lock => draw_lock(pt, c, 18.0, col),
+        Icon::Phone => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(11.0, 18.0));
+            pt.rect_stroke(r, 2.5, st, egui::StrokeKind::Middle);
+            pt.line_segment(
+                [c + Vec2::new(-2.0, 5.8), c + Vec2::new(2.0, 5.8)],
+                Stroke::new(1.4, col),
+            );
+        }
     }
     resp.on_hover_text(tooltip)
 }

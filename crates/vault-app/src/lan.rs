@@ -1,5 +1,5 @@
 use crate::theme;
-use egui::{Color32, Context, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{Color32, Context, RichText, Sense, Ui, Vec2};
 use vault_core::Library;
 
 struct QrMatrix {
@@ -21,6 +21,8 @@ impl QrMatrix {
 pub struct LanShare {
     server: Option<vault_web::WebServer>,
     qr: Option<QrMatrix>,
+    /// Whether the on-demand QR/URL popup is currently shown.
+    pub open: bool,
     pub error: Option<String>,
 }
 
@@ -53,54 +55,62 @@ impl LanShare {
             server.stop();
         }
         self.qr = None;
+        self.open = false;
     }
 
-    pub fn url(&self) -> Option<&str> {
-        self.server.as_ref().map(|s| s.url())
+    /// True when the phone-access button should be offered.
+    pub fn available(&self) -> bool {
+        self.server.is_some() || self.error.is_some()
     }
 
-    /// Compact Home banner with the URL, a copy button and a scannable QR code.
-    pub fn show_banner(&self, ui: &mut Ui, ctx: &Context) {
-        let p = theme::palette(ctx);
-        if let Some(server) = &self.server {
-            let url = server.url().to_string();
-            egui::Frame::NONE
-                .fill(p.surface)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(12)
-                .inner_margin(egui::Margin::symmetric(14, 10))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(qr) = &self.qr {
-                            draw_qr(ui, qr);
-                        }
-                        ui.add_space(8.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("スマホからアクセス").strong().size(13.0));
-                                if ui.button("URLをコピー").clicked() {
-                                    ctx.copy_text(url.clone());
-                                }
-                            });
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(RichText::new(&url).monospace().size(15.0).color(p.accent))
-                                    .selectable(true),
-                            );
-                            ui.add_space(2.0);
-                            ui.label(theme::muted(ui, "パスワードはライブラリのパスワードです。").size(12.0));
-                            ui.label(theme::muted(ui, "初回は証明書の警告を承認してください（ローカルネットワークのみ）。").size(12.0));
-                        });
-                    });
-                });
-        } else if let Some(err) = &self.error {
-            ui.label(RichText::new(format!("スマホ公開を開始できませんでした: {err}")).color(Color32::from_rgb(250, 204, 21)).size(12.0));
+    /// Popup shown only when the user presses the phone button: URL, copy button and QR code.
+    pub fn show_window(&mut self, ctx: &Context) {
+        if !self.open {
+            return;
         }
+        let p = theme::palette(ctx);
+        let url = self.server.as_ref().map(|s| s.url().to_string());
+        let error = self.error.clone();
+        let mut open = true;
+        egui::Window::new("スマホから見る")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(360.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(330.0);
+                ui.vertical_centered(|ui| {
+                    if let Some(url) = &url {
+                        if let Some(qr) = &self.qr {
+                            draw_qr(ui, qr, 220.0);
+                        }
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("スマホと同じネットワークからアクセス").size(13.0).strong());
+                        ui.add_space(6.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(url).monospace().size(14.0).color(p.accent))
+                                .selectable(true),
+                        );
+                        ui.add_space(4.0);
+                        if ui.button("URLをコピー").clicked() {
+                            ui.ctx().copy_text(url.clone());
+                        }
+                        ui.add_space(10.0);
+                        ui.label(theme::muted(ui, "パスワードはライブラリのパスワードです。").size(12.0));
+                        ui.label(theme::muted(ui, "初回は証明書の警告を承認してください（ローカルネットワークのみ）。").size(12.0));
+                    } else if let Some(err) = &error {
+                        ui.label(RichText::new("スマホ公開を開始できませんでした").strong());
+                        ui.add_space(4.0);
+                        ui.label(theme::muted(ui, err.clone()).size(12.0));
+                    }
+                });
+            });
+        self.open = open && (url.is_some() || error.is_some());
     }
 }
 
-fn draw_qr(ui: &mut Ui, qr: &QrMatrix) {
-    let size = 132.0;
+fn draw_qr(ui: &mut Ui, qr: &QrMatrix, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, 8.0, Color32::WHITE);

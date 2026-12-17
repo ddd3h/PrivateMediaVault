@@ -64,8 +64,8 @@ The original Electron version is kept in the git history.
   can be disabled in Settings.
 - **Phone access on the local network** — while an encrypted library is unlocked, a
   password-protected HTTPS site serves the video list and browser playback on the local
-  network. The library screen shows the URL and a QR code. The site stops when the library
-  locks or the app quits.
+  network. A phone button in the top bar opens a popup with the URL and a QR code. The site
+  stops when the library locks or the app quits.
 - **Light and dark themes** — the dark theme is the default.
 
 ---
@@ -282,9 +282,10 @@ for the macOS packaging, signing and Sparkle update workflow.
 4. **Search.** Type free text or field filters such as `tag:travel type:video width:>=1920`.
 5. **View.** Click a video to play it through VLC, or an image to open the viewer. Press
    `F` to toggle fullscreen; `Esc` exits fullscreen or returns to the library.
-6. **Watch on a phone (optional).** With an encrypted library unlocked, the library screen
-   shows a URL and QR code. Scan the QR code with the phone (same local network), accept the
-   self-signed certificate warning on first visit, and sign in with the library password.
+6. **Watch on a phone (optional).** With an encrypted library unlocked, press the phone
+   button in the top bar to show the URL and QR code in a popup. Scan the QR code with the
+   phone (same local network), accept the self-signed certificate warning on first visit, and
+   sign in with the library password.
    The site lists only videos and supports in-browser playback and seeking. Allow incoming
    connections if macOS asks about the firewall.
 7. **Lock.** Use the lock button or `⌘L`. Playback stops, the local HTTPS site stops its DB
@@ -346,7 +347,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.10`
+- Version: `0.2.11`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in
