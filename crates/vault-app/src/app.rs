@@ -71,6 +71,8 @@ pub struct App {
     pub library: Option<Library>,
     /// Where a v0.1.0 library lives (for detection / migration).
     pub legacy: VaultPaths,
+    /// Legacy plain volume to unmount once a background import finishes after locking.
+    pending_unmount: Option<PathBuf>,
     pub settings: Settings,
     pub screen: Screen,
     pub conn: Option<Connection>,
@@ -172,6 +174,7 @@ impl App {
             vlc: Vlc::load(),
             library: None,
             legacy: VaultPaths::default(),
+            pending_unmount: None,
             settings,
             screen: Screen::Locked,
             conn: None,
@@ -262,7 +265,12 @@ impl App {
     pub fn open_library(&mut self, lib: Library) -> Result<(), String> {
         self.lan.stop();
         let conn = lib.open_connection().map_err(|e| e.to_string())?;
-        lib.recover(&conn).map_err(|e| e.to_string())?;
+        // Recovery must never run against a library that still has a live import worker:
+        // it would remove the in-progress blob/temp files. A resumed import checks for
+        // interrupted work only once no job is active.
+        if self.import_job.is_none() {
+            lib.recover(&conn).map_err(|e| e.to_string())?;
+        }
         self.thumbs.set_library(Some(lib.clone()));
         self.library = Some(lib.clone());
         self.conn = Some(conn);
@@ -322,20 +330,18 @@ impl App {
     }
 
     /// Exact order: stop playback, close DB, clear cache, clear Recent Docs, unmount, show Unlock.
-    /// Returns false when an import is still running and locking must wait.
+    /// An active import keeps running in its worker thread; its progress stays at the bottom
+    /// of the unlock screen with filenames masked. A legacy plain volume stays mounted until
+    /// that job finishes so the import can complete.
     pub fn lock(&mut self, ctx: &Context) -> bool {
-        if self.import_job.is_some() {
-            self.status = "インポート中はロックできません。完了後にもう一度お試しください。".into();
-            return false;
-        }
         self.player = None; // 1. stop playback
         self.viewer = Default::default();
         self.lan.stop(); // stop LAN sharing and its DB connections before closing the library
         if let Some(conn) = self.conn.take() {
-            let _ = db::close_connection(conn); // 2. close DB
+            let _ = db::close_connection(conn); // 2. close DB (the import worker keeps its own)
         }
         let plain_mount = self.library.as_ref().and_then(|l| l.folder_paths()).map(|p| p.mount.clone());
-        self.thumbs.set_library(None); // 3. clear cache (and let go of the key)
+        self.thumbs.set_library(None); // 3. clear cache (and let go of the UI key)
         self.library = None;
         self.items.clear();
         self.selected.clear();
@@ -351,7 +357,14 @@ impl App {
         self.selected_category = None;
         vault::clear_recent_documents(BUNDLE_ID); // 4. Recent Documents
         if let Some(mount) = plain_mount.filter(|m| vault::is_mounted(m)) {
-            vault::unmount(&mount); // 5. unmount (plain folder libraries only)
+            if self.import_job.is_some() {
+                self.pending_unmount = Some(mount);
+            } else {
+                vault::unmount(&mount); // 5. unmount (plain folder libraries only)
+            }
+        }
+        if self.import_job.is_none() {
+            self.flush_pending_unmount();
         }
         if self.fullscreen {
             self.fullscreen = false;
@@ -360,6 +373,18 @@ impl App {
         self.unlock = unlock::UnlockState { remembered: self.remembered_library(), ..Default::default() };
         self.screen = Screen::Locked; // 6. Unlock screen
         true
+    }
+
+    fn flush_pending_unmount(&mut self) {
+        let Some(pending) = self.pending_unmount.take() else { return };
+        let used = self
+            .library
+            .as_ref()
+            .and_then(|l| l.folder_paths())
+            .is_some_and(|p| p.mount == pending);
+        if !used && vault::is_mounted(&pending) {
+            vault::unmount(&pending);
+        }
     }
 
     // ---- data --------------------------------------------------------------
@@ -560,6 +585,7 @@ impl App {
                 .as_ref()
                 .and_then(|conn| media::failed_import_count(conn).ok())
                 .unwrap_or(0) as usize;
+            self.flush_pending_unmount();
             self.reload();
         }
     }

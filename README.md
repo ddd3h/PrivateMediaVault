@@ -57,7 +57,9 @@ The original Electron version is kept in the git history.
 - **Thumbnails** — generated for images and videos (video thumbnails use libVLC), with
   resolution badges and lazy loading.
 - **Locking** — stop playback, close the database, clear caches and Recent Documents,
-  unmount legacy volumes, then return to the unlock screen.
+  unmount legacy volumes, then return to the unlock screen. An active import continues in
+  the background with its progress shown at the bottom of the lock screen (file name
+  masked as `***`).
 - **Library migration** — import a v0.1.0 folder library, or convert between all three
   library formats.
 - **Automatic updates** — Sparkle 2.10.1 checks signed releases from GitHub; automatic checks
@@ -208,8 +210,10 @@ flowchart TD
   mid-import are resumed automatically; files that completed are not imported again.
 - If the source disappeared (for example, an external drive was unplugged) or the disk was
   full, the item is kept as failed and can be retried later.
-- Importing is isolated from dangerous operations: locking, password changes, optimization
-  and format conversion are blocked while an import is running. Closing the app is safe.
+- Password changes, optimization and format conversion are blocked while an import is
+  running. Locking is allowed: the library locks and the local-network site stops, while the
+  import finishes in its worker thread. The lock screen keeps showing the import progress at
+  the bottom with the file name masked as `***`. Closing the app is safe.
 - Source files are never modified.
 
 ---
@@ -290,7 +294,8 @@ for the macOS packaging, signing and Sparkle update workflow.
    connections if macOS asks about the firewall.
 7. **Lock.** Use the lock button or `⌘L`. Playback stops, the local HTTPS site stops its DB
    connections, the database closes, caches and Recent Documents are cleared, and the unlock
-   screen returns.
+   screen returns. If an import is running it keeps going, with its progress bar at the
+   bottom of the lock screen and the file name hidden as `***`.
 
 The runtime UI is Japanese; this README is in English.
 
@@ -347,7 +352,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.11`
+- Version: `0.2.12`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in

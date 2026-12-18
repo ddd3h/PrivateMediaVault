@@ -3889,7 +3889,7 @@ dependencies = [
 
 [[package]]
 name = "vault-app"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "bytemuck",
  "cc",
@@ -3908,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "vault-core"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3929,7 +3929,7 @@ dependencies = [
 
 [[package]]
 name = "vault-player"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "image",
  "libloading",
@@ -3940,7 +3940,7 @@ dependencies = [
 
 [[package]]
 name = "vault-web"
-version = "0.2.11"
+version = "0.2.12"
 dependencies = [
  "form_urlencoded",
  "getrandom 0.2.17",

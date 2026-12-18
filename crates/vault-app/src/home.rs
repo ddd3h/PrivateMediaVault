@@ -298,7 +298,7 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
         .frame(theme::panel_frame(ctx).inner_margin(egui::Margin::symmetric(14, 7)))
         .show(ctx, |ui| {
             if app.import_job.is_some() {
-                import_status(app, ui);
+                import_status(app, ui, false);
                 return;
             }
             ui.horizontal(|ui| {
@@ -342,7 +342,8 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
 }
 
 /// Import status: whole-batch byte progress, the current file's stage, speed and ETA.
-fn import_status(app: &App, ui: &mut egui::Ui) {
+/// When `mask_filename` is set (locked screen), the current file name is shown as `***`.
+pub fn import_status(app: &App, ui: &mut egui::Ui, mask_filename: bool) {
     let Some(job) = &app.import_job else { return };
     let p = theme::palette(ui.ctx());
     let pr = &job.progress;
@@ -386,8 +387,9 @@ fn import_status(app: &App, ui: &mut egui::Ui) {
             }
         });
     });
+    let filename = if mask_filename { "***" } else { pr.filename.as_str() };
     let detail = if job.cancelling() {
-        format!("{} — 中止処理中…", pr.filename)
+        format!("{filename} — 中止処理中…")
     } else if pr.filename.is_empty() {
         "ファイルを準備しています…".to_string()
     } else {
@@ -395,14 +397,13 @@ fn import_status(app: &App, ui: &mut egui::Ui) {
             ImportPhase::Storing if pr.file_size > 0 => {
                 let pct = (pr.file_done as f64 / pr.file_size as f64 * 100.0).clamp(0.0, 100.0);
                 format!(
-                    "{} — 保存中 {pct:.0}%（{} / {}）",
-                    pr.filename,
+                    "{filename} — 保存中 {pct:.0}%（{} / {}）",
                     fmt_bytes(pr.file_done),
                     fmt_bytes(pr.file_size)
                 )
             }
-            ImportPhase::Storing => format!("{} — 保存中…（{}）", pr.filename, fmt_bytes(pr.file_done)),
-            ImportPhase::Finishing => format!("{} — サムネイル作成・登録中…", pr.filename),
+            ImportPhase::Storing => format!("{filename} — 保存中…（{}）", fmt_bytes(pr.file_done)),
+            ImportPhase::Finishing => format!("{filename} — サムネイル作成・登録中…"),
         }
     };
     ui.horizontal(|ui| {

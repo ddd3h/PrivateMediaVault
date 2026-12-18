@@ -108,6 +108,16 @@ pub fn show(app: &mut App, ctx: &Context) {
     ctx.request_repaint_after(std::time::Duration::from_secs(1));
     let p = theme::palette(ctx);
 
+    // An import started before locking keeps running; show its progress at the bottom
+    // without revealing the current file name on the lock screen.
+    if app.import_job.is_some() {
+        egui::TopBottomPanel::bottom("locked_import_bar")
+            .frame(theme::panel_frame(ctx).inner_margin(egui::Margin::symmetric(14, 7)))
+            .show(ctx, |ui| {
+                crate::home::import_status(app, ui, true);
+            });
+    }
+
     CentralPanel::default().frame(theme::central_frame(ctx)).show(ctx, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.vertical_centered(|ui| {
