@@ -279,6 +279,8 @@ for the macOS packaging, signing and Sparkle update workflow.
 
 1. **Create or open a library.** Choose a `.pmvault` file, an encrypted folder, or a legacy
    folder. Creating an encrypted library asks for a password of at least 8 characters.
+   Password fields switch the keyboard to Latin input while you type in them, so a Japanese
+   input mode does not get in the way.
 2. **Import media.** Use the import button or drag files/folders onto the window. Images and
    videos are copied into the library; with an encrypted format they are stored encrypted.
 3. **Organize.** Assign categories, tags, ratings and favorites. Drag selected media onto a
@@ -352,7 +354,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.12`
+- Version: `0.2.13`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in

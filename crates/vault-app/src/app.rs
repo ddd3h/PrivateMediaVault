@@ -111,6 +111,8 @@ pub struct App {
     /// Local-network HTTPS site for watching videos on a phone.
     pub lan: crate::lan::LanShare,
     menu: crate::menu::AppMenu,
+    /// Switches to Latin input while a password field has focus.
+    input_source: crate::input_source::InputSource,
 }
 
 /// Japanese UI font. Hiragino's file name is stored in decomposed Unicode (NFD), so a hard-coded
@@ -208,6 +210,7 @@ impl App {
             updater,
             lan: Default::default(),
             menu: crate::menu::AppMenu::install(&cc.egui_ctx),
+            input_source: Default::default(),
         };
         app.unlock.remembered = app.remembered_library();
         app.apply_theme(&cc.egui_ctx);
@@ -681,6 +684,7 @@ impl eframe::App for App {
             self.lan.open = false;
         }
         busy::show(self, ctx);
+        self.input_source.sync(ctx);
         if let Some(updater) = &self.updater {
             updater.set_busy(self.busy.is_some() || self.import_job.is_some());
         }

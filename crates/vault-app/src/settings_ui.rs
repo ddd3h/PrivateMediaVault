@@ -33,6 +33,11 @@ enum Act {
     Theme,
 }
 
+fn password_edit(ui: &mut egui::Ui, text: &mut String) {
+    let r = ui.add(egui::TextEdit::singleline(text).password(true).desired_width(220.0));
+    crate::input_source::track_password_field(&r);
+}
+
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
     let p = theme::palette(ui.ctx());
     ui.add_space(6.0);
@@ -108,10 +113,10 @@ pub fn show(app: &mut App, ctx: &Context) {
                         ui.add_space(4.0);
                         egui::Grid::new("cv").num_columns(2).show(ui, |ui| {
                             ui.label("新しいパスワード");
-                            ui.add(egui::TextEdit::singleline(&mut s.cv_pw).password(true).desired_width(220.0));
+                            password_edit(ui, &mut s.cv_pw);
                             ui.end_row();
                             ui.label("確認");
-                            ui.add(egui::TextEdit::singleline(&mut s.cv_confirm).password(true).desired_width(220.0));
+                            password_edit(ui, &mut s.cv_confirm);
                             ui.end_row();
                         });
                     }
@@ -134,10 +139,10 @@ pub fn show(app: &mut App, ctx: &Context) {
                         let s = &mut app.settings_ui;
                         egui::Grid::new("pw").num_columns(2).show(ui, |ui| {
                             ui.label("新しいパスワード");
-                            ui.add(egui::TextEdit::singleline(&mut s.pw_new).password(true).desired_width(220.0));
+                            password_edit(ui, &mut s.pw_new);
                             ui.end_row();
                             ui.label("確認");
-                            ui.add(egui::TextEdit::singleline(&mut s.pw_confirm).password(true).desired_width(220.0));
+                            password_edit(ui, &mut s.pw_confirm);
                             ui.end_row();
                         });
                         if let Some(e) = &s.pw_error {

@@ -349,6 +349,7 @@ fn password_field(ui: &mut egui::Ui, text: &mut String, hint: &str, focus: bool)
     if focus && !enter && ui.memory(|m| m.focused().is_none()) {
         r.request_focus();
     }
+    crate::input_source::track_password_field(&r);
     (r, enter)
 }
 
