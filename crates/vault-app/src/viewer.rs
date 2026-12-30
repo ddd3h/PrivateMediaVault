@@ -116,11 +116,6 @@ pub fn show(app: &mut App, ctx: &Context, id: &str) {
     if !app.fullscreen {
         egui::TopBottomPanel::top("vtop").frame(crate::theme::panel_frame(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("← 戻る").clicked() {
-                    back = true;
-                }
-                ui.strong(&item.title);
-                ui.weak(format!("{}/{}", pos + 1, ids.len()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("⛶").clicked() {
                         toggle_fs = true;
@@ -138,6 +133,20 @@ pub fn show(app: &mut App, ctx: &Context, id: &str) {
                     if ui.button("－").clicked() {
                         v.zoom = (v.zoom / 1.25).max(0.2);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui.button("← 戻る").clicked() {
+                            back = true;
+                        }
+                        let count = format!("{}/{}", pos + 1, ids.len());
+                        // Keep room for the counter; only the title is cut.
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let count_w = ui.painter().layout_no_wrap(count.clone(), font, egui::Color32::WHITE).size().x;
+                        ui.scope(|ui| {
+                            ui.set_max_width((ui.available_width() - count_w - ui.spacing().item_spacing.x).max(0.0));
+                            ui.add(egui::Label::new(egui::RichText::new(&item.title).strong()).truncate());
+                        });
+                        ui.weak(count);
+                    });
                 });
             });
         });

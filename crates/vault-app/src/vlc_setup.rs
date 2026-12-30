@@ -88,6 +88,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         .default_width(460.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 60.0).min(460.0));
             if let Some(job) = &app.vlc_setup.job {
                 let done = job.progress.downloaded.load(Ordering::Relaxed);
                 let total = job.progress.total.load(Ordering::Relaxed).max(1);

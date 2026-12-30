@@ -140,10 +140,6 @@ pub fn show(app: &mut App, ctx: &Context) {
     if !fullscreen {
         egui::TopBottomPanel::top("ptop").frame(crate::theme::panel_frame(ctx)).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("← 戻る").clicked() {
-                    back = true;
-                }
-                ui.strong(&pv.item.title);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::theme::icon_button(ui, crate::theme::Icon::Fullscreen, "全画面 (F)").clicked() {
                         toggle_fs = true;
@@ -154,6 +150,12 @@ pub fn show(app: &mut App, ctx: &Context) {
                     if !pv.notice.is_empty() {
                         ui.label(crate::theme::muted(ui, &pv.notice).size(12.0));
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if ui.button("← 戻る").clicked() {
+                            back = true;
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(&pv.item.title).strong()).truncate());
+                    });
                 });
             });
         });

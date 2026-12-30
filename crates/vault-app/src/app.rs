@@ -631,11 +631,8 @@ impl App {
     }
 
     fn save_window_bounds(&mut self, ctx: &Context) {
-        if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-            self.settings.set(
-                "windowBounds",
-                serde_json::json!({"x": r.min.x, "y": r.min.y, "width": r.width(), "height": r.height()}),
-            );
+        if let Some(bounds) = ctx.input(|i| crate::window_bounds::to_save(i.viewport())) {
+            self.settings.set("windowBounds", bounds);
             let _ = self.settings.save();
         }
     }

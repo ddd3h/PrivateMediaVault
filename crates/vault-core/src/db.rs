@@ -125,7 +125,11 @@ pub fn open_connection(paths: &VaultPaths) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Close a connection, folding the write-ahead log into the database if nobody else is
+/// using it. Never waits: an import may hold the write lock for long, and locking the app
+/// must not hang on it. The last connection to close folds the log in anyway.
 pub fn close_connection(conn: Connection) -> Result<()> {
+    let _ = conn.busy_timeout(Duration::ZERO);
     let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     conn.close().map_err(|(_, e)| e)?;
     Ok(())

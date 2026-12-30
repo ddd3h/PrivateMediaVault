@@ -98,52 +98,59 @@ fn keyboard(app: &mut App, ctx: &Context) {
 fn top_bar(app: &mut App, ctx: &Context) {
     let p = theme::palette(ctx);
     egui::TopBottomPanel::top("top").frame(theme::panel_frame(ctx)).show(ctx, |ui| {
-        ui.horizontal(|ui| {
+        let width = ui.available_width();
+        // Buttons first, from the right: in a small window the search field gives way, not they.
+        ui.allocate_ui_with_layout(Vec2::new(width, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            // logo (same artwork as the app / Dock icon)
-            app.branding.show(ui, 32.0);
-            ui.label(RichText::new("Private Media Vault").size(16.0).strong());
-            ui.add_space(18.0);
+            if theme::icon_button(ui, theme::Icon::Lock, "ロック (⌘L)").clicked() {
+                app.lock(ui.ctx());
+            }
+            if app.lan.available()
+                && theme::icon_button(ui, theme::Icon::Phone, "スマホから見る").clicked()
+            {
+                app.lan.open = true;
+            }
+            if ui.button("⚙").on_hover_text("設定 (⌘,)").clicked() {
+                app.settings_ui.open = true;
+            }
+            if ui.button("◐").on_hover_text("テーマ切替").clicked() {
+                app.toggle_theme(ui.ctx());
+            }
+            let import = if width < 620.0 { "＋" } else { "＋  インポート" };
+            if theme::primary_button(ui, import).on_hover_text("インポート").clicked() {
+                app.import_dialog = Some(ImportDialog::default());
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                // logo (same artwork as the app / Dock icon)
+                app.branding.show(ui, 32.0);
+                if width >= 860.0 {
+                    ui.label(RichText::new("Private Media Vault").size(16.0).strong());
+                    ui.add_space(18.0);
+                }
 
-            let id = Id::new("search");
-            let resp = ui.add_sized(
-                [(ui.available_width() - 430.0).clamp(220.0, 520.0), 34.0],
-                egui::TextEdit::singleline(&mut app.query)
-                    .id(id)
-                    .margin(Vec2::new(12.0, 8.0))
-                    .hint_text(theme::muted(ui, "🔍  検索   tag:旅行  type:video  width:>=1920"))
-                    .background_color(p.bg),
-            );
-            if app.focus_search {
-                resp.request_focus();
-                app.focus_search = false;
-            }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                app.applied_query = app.query.clone();
-                app.reload();
-            }
-            if !app.query.is_empty() && theme::ghost_button(ui, "✕").clicked() {
-                app.query.clear();
-                app.applied_query.clear();
-                app.reload();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::icon_button(ui, theme::Icon::Lock, "ロック (⌘L)").clicked() {
-                    app.lock(ui.ctx());
+                let id = Id::new("search");
+                let clear = if app.query.is_empty() { 0.0 } else { 44.0 };
+                let search_w = (ui.available_width() - clear).clamp(80.0, 520.0);
+                let resp = ui.add_sized(
+                    [search_w, 34.0],
+                    egui::TextEdit::singleline(&mut app.query)
+                        .id(id)
+                        .margin(Vec2::new(12.0, 8.0))
+                        .hint_text(theme::muted(ui, "🔍  検索   tag:旅行  type:video  width:>=1920"))
+                        .background_color(p.bg),
+                );
+                if app.focus_search {
+                    resp.request_focus();
+                    app.focus_search = false;
                 }
-                if app.lan.available()
-                    && theme::icon_button(ui, theme::Icon::Phone, "スマホから見る").clicked()
-                {
-                    app.lan.open = true;
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    app.applied_query = app.query.clone();
+                    app.reload();
                 }
-                if ui.button("⚙").on_hover_text("設定 (⌘,)").clicked() {
-                    app.settings_ui.open = true;
-                }
-                if ui.button("◐").on_hover_text("テーマ切替").clicked() {
-                    app.toggle_theme(ui.ctx());
-                }
-                if theme::primary_button(ui, "＋  インポート").clicked() {
-                    app.import_dialog = Some(ImportDialog::default());
+                if !app.query.is_empty() && theme::ghost_button(ui, "✕").clicked() {
+                    app.query.clear();
+                    app.applied_query.clear();
+                    app.reload();
                 }
             });
         });
@@ -301,7 +308,7 @@ fn bottom_bar(app: &mut App, ctx: &Context) {
                 import_status(app, ui, false);
                 return;
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !app.selected.is_empty() {
                     let pill = egui::Frame::NONE
                         .fill(p.accent.gamma_multiply(0.25))
@@ -361,14 +368,15 @@ pub fn import_status(app: &App, ui: &mut egui::Ui, mask_filename: bool) {
     } else {
         "インポート中"
     };
-    ui.horizontal(|ui| {
+    let bar = |ui: &mut egui::Ui, width: f32| {
         ui.add(
             egui::ProgressBar::new(frac)
-                .desired_width(300.0)
+                .desired_width(width)
                 .fill(p.accent)
                 .text(format!("{:.0}%", frac * 100.0)),
         );
-        ui.add_space(4.0);
+    };
+    let labels = |ui: &mut egui::Ui| {
         let position = if pr.total > 0 { pr.current.clamp(1, pr.total) } else { 0 };
         ui.label(RichText::new(format!("{verb} {position} / {}件目", pr.total)).strong());
         if pr.failed > 0 {
@@ -378,15 +386,33 @@ pub fn import_status(app: &App, ui: &mut egui::Ui, mask_filename: bool) {
             ui.label(theme::muted(ui, format!("・残り約 {}", fmt_eta(eta))));
             ui.label(theme::muted(ui, format!("・{}/s", fmt_bytes(speed as u64))));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let stop = ui
-                .add_enabled(!job.cancelling(), egui::Button::new("中止"))
-                .on_hover_text("取り込み済みのファイルは残ります。残りは取り込みません");
-            if stop.clicked() {
-                job.request_cancel();
-            }
+    };
+    let stop = |ui: &mut egui::Ui| {
+        let stop = ui
+            .add_enabled(!job.cancelling(), egui::Button::new("中止"))
+            .on_hover_text("取り込み済みのファイルは残ります。残りは取り込みません");
+        if stop.clicked() {
+            job.request_cancel();
+        }
+    };
+    let from_right = egui::Layout::right_to_left(egui::Align::Center);
+    if ui.available_width() < 700.0 {
+        ui.horizontal(|ui| {
+            ui.with_layout(from_right, |ui| {
+                stop(ui);
+                let w = ui.available_width();
+                bar(ui, w);
+            });
         });
-    });
+        ui.horizontal_wrapped(labels);
+    } else {
+        ui.horizontal(|ui| {
+            bar(ui, 300.0);
+            ui.add_space(4.0);
+            labels(ui);
+            ui.with_layout(from_right, stop);
+        });
+    }
     let filename = if mask_filename { "***" } else { pr.filename.as_str() };
     let detail = if job.cancelling() {
         format!("{filename} — 中止処理中…")

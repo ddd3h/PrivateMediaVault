@@ -14,6 +14,10 @@ pub struct Palette {
     pub muted: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
+    /// emphasized text
+    pub strong: Color32,
+    /// warning text
+    pub warn: Color32,
 }
 
 pub const DARK: Palette = Palette {
@@ -25,6 +29,8 @@ pub const DARK: Palette = Palette {
     muted: Color32::from_rgb(0x64, 0x74, 0x8b),
     accent: Color32::from_rgb(0x7c, 0x3a, 0xed),
     accent_hover: Color32::from_rgb(0x6d, 0x28, 0xd9),
+    strong: Color32::WHITE,
+    warn: Color32::from_rgb(250, 204, 21),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -36,6 +42,8 @@ pub const LIGHT: Palette = Palette {
     muted: Color32::from_rgb(0x64, 0x74, 0x8b),
     accent: Color32::from_rgb(0x7c, 0x3a, 0xed),
     accent_hover: Color32::from_rgb(0x6d, 0x28, 0xd9),
+    strong: Color32::from_rgb(0x0f, 0x17, 0x2a),
+    warn: Color32::from_rgb(0xb4, 0x53, 0x09),
 };
 
 pub fn palette(ctx: &Context) -> &'static Palette {
@@ -79,7 +87,8 @@ pub fn apply(ctx: &Context, light: bool) {
     w.active.bg_fill = p.accent;
     w.active.weak_bg_fill = p.accent;
     w.active.bg_stroke = Stroke::new(1.0, p.accent_hover);
-    w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    // egui takes the color of `strong()` text from here.
+    w.active.fg_stroke = Stroke::new(1.5, p.strong);
     w.active.corner_radius = r;
     w.open.bg_fill = p.raised;
     w.open.weak_bg_fill = p.raised;
@@ -151,7 +160,7 @@ pub fn sidebar_item(ui: &mut Ui, label: &str, count: Option<i64>, active: bool) 
         let bar = egui::Rect::from_min_size(rect.left_center() - Vec2::new(0.0, 9.0), Vec2::new(3.0, 18.0));
         ui.painter().rect_filled(bar, 2.0, p.accent);
     }
-    let color = if active { Color32::WHITE.gamma_multiply(0.95) } else { p.text };
+    let color = if active { p.strong.gamma_multiply(0.95) } else { p.text };
     ui.painter().text(
         rect.left_center() + Vec2::new(14.0, 0.0),
         egui::Align2::LEFT_CENTER,

@@ -206,7 +206,8 @@ flowchart TD
 - Folder and encrypted-folder media are written to a temp file, fsynced and atomically
   renamed. Container media uses SQLCipher transactions and a `complete` flag.
 - The media row, tags, search index update and queue deletion commit in **one transaction**.
-- On the next unlock, stale temp files and incomplete blobs are removed. Items that were
+- On the next unlock, stale temp files and incomplete blobs are removed, unless an import is
+  still running in the same session. Items that were
   mid-import are resumed automatically; files that completed are not imported again.
 - If the source disappeared (for example, an external drive was unplugged) or the disk was
   full, the item is kept as failed and can be retried later.
@@ -338,6 +339,7 @@ The core test suite covers:
 - plaintext leakage checks inside encrypted libraries
 - chunk tamper, truncation and seek behavior
 - import round trips, interrupted-import resume and failed-import retry
+- closing and reopening a library while an import is still writing to it
 - library migration and conversion
 - SQLCipher page-size handling around format conversion
 - password verification against all three library formats
@@ -357,7 +359,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.14`
+- Version: `0.2.15`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in

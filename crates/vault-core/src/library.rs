@@ -124,11 +124,11 @@ impl Library {
     }
 
     /// Open an existing library file; fails with `BadPassword` on a wrong password.
+    /// Does not clean up after a crash: an import may still be running. Call `recover` for that.
     pub fn open_container(path: &Path, password: &str) -> Result<Self> {
         let key = passphrase(password);
         let lib = Self { kind: Arc::new(Kind::Container { path: path.to_path_buf(), key }) };
         let conn = lib.open_connection()?;
-        lib.recover(&conn)?;
         db::close_connection(conn)?;
         Ok(lib)
     }
@@ -162,12 +162,12 @@ impl Library {
     }
 
     /// Open an existing encrypted folder library; `BadPassword` on a wrong password.
+    /// Does not clean up after a crash: an import may still be running. Call `recover` for that.
     pub fn open_vault(dir: &Path, password: &str) -> Result<Self> {
         let mk = vaultdir::unlock(dir, password)?;
         let db = vaultdir::db_key(&mk);
         let lib = Self { kind: Arc::new(Kind::Vault { dir: dir.to_path_buf(), mk, db }) };
         let conn = lib.open_connection()?;
-        lib.recover(&conn)?;
         db::close_connection(conn)?;
         Ok(lib)
     }
@@ -279,7 +279,8 @@ impl Library {
         }
     }
 
-    /// Drop half-written blobs and temp files left by a crash. Call once at unlock, never while importing.
+    /// Drop half-written blobs and temp files left by a crash. The caller must make sure no import
+    /// is running (it deletes what an import is still writing).
     pub fn recover(&self, conn: &Connection) -> Result<()> {
         if let Kind::Vault { dir, .. } = &*self.kind {
             vaultdir::clean_temp(dir);
@@ -451,7 +452,12 @@ impl Library {
         })();
         match result {
             Ok(total) => {
-                conn.execute("UPDATE blobs SET size = ?2, complete = 1 WHERE id = ?1", params![id, total as i64])?;
+                let updated = conn.execute("UPDATE blobs SET size = ?2, complete = 1 WHERE id = ?1", params![id, total as i64])?;
+                if updated != 1 {
+                    // The blob row was removed while we were writing (e.g. by a recovery run).
+                    let _ = self.drop_blob(conn, id);
+                    return Err(Error::Other("保存中のデータが失われました。もう一度インポートしてください".into()));
+                }
                 Ok(())
             }
             Err(e) => {

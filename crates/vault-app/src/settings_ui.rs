@@ -73,6 +73,7 @@ pub fn show(app: &mut App, ctx: &Context) {
         .default_width(520.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
+            ui.set_width((ctx.screen_rect().width() - 60.0).min(520.0));
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 section(ui, "いまのライブラリ", |ui| {
                     ui.label(RichText::new(current.label()).strong());

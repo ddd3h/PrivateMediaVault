@@ -154,7 +154,7 @@ pub fn show(app: &mut App, ctx: &Context) {
                     } else {
                         format!("動画再生は無効: {e}")
                     };
-                    ui.label(RichText::new(msg).color(Color32::from_rgb(250, 204, 21)).size(12.0));
+                    ui.label(RichText::new(msg).color(p.warn).size(12.0));
                 }
             });
         });
@@ -389,7 +389,7 @@ fn create(app: &mut App, ui: &mut egui::Ui, path: &std::path::Path, migrate_from
     ui.add_space(6.0);
     let (_, enter) = password_field(ui, &mut app.unlock.confirm, "もう一度入力", false);
     ui.add_space(6.0);
-    ui.label(RichText::new("パスワードを忘れると、データは復元できません。").color(Color32::from_rgb(250, 204, 21)).size(12.0));
+    ui.label(RichText::new("パスワードを忘れると、データは復元できません。").color(theme::palette(ui.ctx()).warn).size(12.0));
     ui.add_space(10.0);
     let label = if migrate_from.is_some() { "作成して移行を開始" } else { "ライブラリを作成" };
     if big_button(ui, label, true).clicked() || enter {

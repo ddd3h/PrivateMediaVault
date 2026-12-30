@@ -79,31 +79,33 @@ impl LanShare {
             .default_width(360.0)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_width(330.0);
-                ui.vertical_centered(|ui| {
-                    if let Some(url) = &url {
-                        if let Some(qr) = &self.qr {
-                            draw_qr(ui, qr, 220.0);
+                egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 90.0).max(200.0)).show(ui, |ui| {
+                    ui.set_width(330.0);
+                    ui.vertical_centered(|ui| {
+                        if let Some(url) = &url {
+                            if let Some(qr) = &self.qr {
+                                draw_qr(ui, qr, 220.0);
+                            }
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("スマホと同じネットワークからアクセス").size(13.0).strong());
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(url).monospace().size(14.0).color(p.accent))
+                                    .selectable(true),
+                            );
+                            ui.add_space(4.0);
+                            if ui.button("URLをコピー").clicked() {
+                                ui.ctx().copy_text(url.clone());
+                            }
+                            ui.add_space(10.0);
+                            ui.label(theme::muted(ui, "パスワードはライブラリのパスワードです。").size(12.0));
+                            ui.label(theme::muted(ui, "初回は証明書の警告を承認してください（ローカルネットワークのみ）。").size(12.0));
+                        } else if let Some(err) = &error {
+                            ui.label(RichText::new("スマホ公開を開始できませんでした").strong());
+                            ui.add_space(4.0);
+                            ui.label(theme::muted(ui, err.clone()).size(12.0));
                         }
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("スマホと同じネットワークからアクセス").size(13.0).strong());
-                        ui.add_space(6.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(url).monospace().size(14.0).color(p.accent))
-                                .selectable(true),
-                        );
-                        ui.add_space(4.0);
-                        if ui.button("URLをコピー").clicked() {
-                            ui.ctx().copy_text(url.clone());
-                        }
-                        ui.add_space(10.0);
-                        ui.label(theme::muted(ui, "パスワードはライブラリのパスワードです。").size(12.0));
-                        ui.label(theme::muted(ui, "初回は証明書の警告を承認してください（ローカルネットワークのみ）。").size(12.0));
-                    } else if let Some(err) = &error {
-                        ui.label(RichText::new("スマホ公開を開始できませんでした").strong());
-                        ui.add_space(4.0);
-                        ui.label(theme::muted(ui, err.clone()).size(12.0));
-                    }
+                    });
                 });
             });
         self.open = open && (url.is_some() || error.is_some());

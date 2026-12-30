@@ -104,7 +104,7 @@ fn import_dialog(app: &mut App, ctx: &Context) {
     let mut open = true;
     let mut start = false;
     egui::Window::new("インポート").open(&mut open).collapsible(false).default_width(520.0).show(ctx, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("ファイルを追加…").clicked() {
                 if let Some(fs) = rfd::FileDialog::new()
                     .add_filter("メディア", &["mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv", "jpg", "jpeg", "png", "gif", "webp", "heic", "bmp", "tiff", "tif"])
@@ -123,7 +123,7 @@ fn import_dialog(app: &mut App, ctx: &Context) {
             ui.weak("（Finder からドロップも可）");
         });
         ui.separator();
-        egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height((ctx.screen_rect().height() - 430.0).clamp(40.0, 160.0)).show(ui, |ui| {
             if dlg.files.is_empty() {
                 ui.weak("ファイルが選択されていません");
             }
