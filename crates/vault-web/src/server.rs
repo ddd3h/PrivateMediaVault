@@ -317,7 +317,7 @@ fn route(shared: &Shared, req: &Request) -> Response {
 
     match (method.as_str(), path) {
         ("GET" | "HEAD", "/") => videos_page(shared, req),
-        ("GET" | "HEAD", p) if p.starts_with("/play/") => play_page(shared, &p["/play/".len()..]),
+        ("GET" | "HEAD", p) if p.starts_with("/play/") => play_page(shared, req, &p["/play/".len()..]),
         ("GET" | "HEAD", p) if p.starts_with("/thumb/") => thumb_page(shared, &p["/thumb/".len()..]),
         ("GET" | "HEAD", p) if p.starts_with("/media/") => media_route(shared, req, &p["/media/".len()..]),
         _ => not_found(),
@@ -362,22 +362,40 @@ fn not_found() -> Response {
     Response::html(404, pages::error_page("見つかりません", "ページまたは動画が見つかりません。"))
 }
 
-fn videos_page(shared: &Shared, req: &Request) -> Response {
+fn list_state(req: &Request) -> pages::ListState {
+    let query = req.query_param("q").unwrap_or_default();
+    let query: String = query.trim().chars().take(pages::MAX_QUERY).collect();
+    let category = req.query_param("category").filter(|c| query.is_empty() && !c.is_empty());
     let page = req
         .query_param("page")
         .and_then(|s| s.parse::<i64>().ok())
         .unwrap_or(1)
         .clamp(1, 1_000_000);
+    pages::ListState { query, category, page }
+}
+
+fn videos_page(shared: &Shared, req: &Request) -> Response {
     let Ok(conn) = shared.lib.open_connection() else { return internal_error() };
-    let offset = (page - 1).saturating_mul(PAGE_LIMIT);
-    let Ok((items, total)) = search::search(&conn, "type:video", PAGE_LIMIT, offset) else {
+    let Ok((categories, all)) = media::categories_with_video_counts(&conn) else { return internal_error() };
+    let nav = pages::Nav { categories, total: all, state: list_state(req) };
+    let state = &nav.state;
+    // The category may have been deleted on the Mac since the link was made.
+    if state.category.is_some() && nav.category_name().is_none() {
+        return Response::redirect("/");
+    }
+    // Every condition must match, so a `type:` in the search text cannot bring up other media.
+    let query = format!("type:video {}", state.query);
+    let offset = (state.page - 1).saturating_mul(PAGE_LIMIT);
+    let Ok((items, total)) =
+        search::search_in_category(&conn, &query, state.category.as_deref(), PAGE_LIMIT, offset)
+    else {
         return internal_error();
     };
     let total_pages = ((total + PAGE_LIMIT - 1) / PAGE_LIMIT).max(1);
-    if page > total_pages && total > 0 {
-        return Response::redirect(&format!("/?page={total_pages}"));
+    if state.page > total_pages && total > 0 {
+        return Response::redirect(&format!("/{}", state.params(total_pages)));
     }
-    Response::html(200, pages::videos_page(&items, page, total_pages, total))
+    Response::html(200, pages::videos_page(&items, total_pages, total, &nav))
 }
 
 fn find_video(shared: &Shared, raw_id: &str) -> Option<vault_core::MediaItem> {
@@ -390,10 +408,13 @@ fn find_video(shared: &Shared, raw_id: &str) -> Option<vault_core::MediaItem> {
     (item.media_type == MediaType::Video).then_some(item)
 }
 
-fn play_page(shared: &Shared, raw_id: &str) -> Response {
+fn play_page(shared: &Shared, req: &Request, raw_id: &str) -> Response {
     let Some(item) = find_video(shared, raw_id) else { return not_found() };
+    let Ok(conn) = shared.lib.open_connection() else { return internal_error() };
+    let Ok((categories, total)) = media::categories_with_video_counts(&conn) else { return internal_error() };
+    let nav = pages::Nav { categories, total, state: list_state(req) };
     let mime = vault_core::thumbnail::mime_for(Path::new(&item.original_filename));
-    Response::html(200, pages::play_page(&item, mime))
+    Response::html(200, pages::play_page(&item, mime, &nav))
 }
 
 fn thumb_page(shared: &Shared, raw_id: &str) -> Response {

@@ -290,6 +290,62 @@ fn requires_login_and_serves_only_videos() {
 }
 
 #[test]
+fn sidebar_filters_videos_by_category_and_search() {
+    let fx = fixture("container");
+    let conn = fx.lib.open_connection().unwrap();
+    let src = fx._dir.path().join("beach.mp4");
+    std::fs::write(&src, b"another video").unwrap();
+    let result = media::import_files(&conn, &fx.lib, &NoVideo, &[src], &ImportOptions::default(), &mut |_| {});
+    assert_eq!(result.imported.len(), 1, "import failed: {:?}", result.failures);
+    let category = media::create_category(&conn, "旅行 <海>", None).unwrap();
+    // The image is in the category too, but must not be listed or counted.
+    conn.execute(
+        "UPDATE media SET category_id = ?1 WHERE title = 'beach' OR id = ?2",
+        [&category.id, &fx.image_id],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (server, _cert) = start(&fx);
+    let port = server.info().port;
+    let cookie = session_of(&login(port, "correct-horse")).expect("session cookie");
+    let page = |path: &str| {
+        let r = get(port, path, Some(&cookie));
+        assert_eq!(r.status, 200, "{path}");
+        String::from_utf8_lossy(&r.body).into_owned()
+    };
+    let in_category = format!("/?category={}", category.id);
+
+    let all = page("/");
+    assert!(all.contains("beach") && all.contains("sample"));
+    assert!(all.contains("name=\"q\""));
+    assert!(all.contains(&format!(
+        "href=\"{in_category}\"><span class=\"name\">旅行 &lt;海&gt;</span><span class=\"count\">1</span>"
+    )));
+
+    let filtered = page(&in_category);
+    assert!(filtered.contains("beach"));
+    assert!(!filtered.contains("sample") && !filtered.contains("a photo"));
+
+    // Playing a video and going back keeps the category.
+    let play = page(&format!("/play/{}?category={}", fx.video_id, category.id));
+    assert!(play.contains(&format!("class=\"back\" href=\"{in_category}\"")));
+
+    let found = page("/?q=sampl");
+    assert!(found.contains("sample") && !found.contains("beach"));
+    assert!(found.contains(&format!("/play/{}?q=sampl", fx.video_id)));
+
+    // Images stay hidden even when asked for.
+    assert!(!page("/?q=type%3Aimage").contains("a photo"));
+
+    let gone = get(port, "/?category=deleted", Some(&cookie));
+    assert_eq!((gone.status, gone.header("location")), (303, Some("/")));
+    let past_end = get(port, "/?q=sampl&page=9", Some(&cookie));
+    assert_eq!((past_end.status, past_end.header("location")), (303, Some("/?q=sampl")));
+    assert_eq!(get(port, "/?q=sampl", None).status, 303);
+}
+
+#[test]
 fn works_for_vault_library_and_rejects_unknown_host() {
     let fx = fixture("vault");
     let (mut server, _cert) = start(&fx);

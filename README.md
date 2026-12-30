@@ -65,9 +65,9 @@ The original Electron version is kept in the git history.
 - **Automatic updates** — Sparkle 2.10.1 checks signed releases from GitHub; automatic checks
   can be disabled in Settings.
 - **Phone access on the local network** — while an encrypted library is unlocked, a
-  password-protected HTTPS site serves the video list and browser playback on the local
-  network. A phone button in the top bar opens a popup with the URL and a QR code. The site
-  stops when the library locks or the app quits.
+  password-protected HTTPS site serves the video list, category and search filters, and
+  browser playback on the local network. A phone button in the top bar opens a popup with
+  the URL and a QR code. The site stops when the library locks or the app quits.
 - **Light and dark themes** — the dark theme is the default.
 
 ---
@@ -292,8 +292,11 @@ for the macOS packaging, signing and Sparkle update workflow.
    button in the top bar to show the URL and QR code in a popup. Scan the QR code with the
    phone (same local network), accept the self-signed certificate warning on first visit, and
    sign in with the library password.
-   The site lists only videos and supports in-browser playback and seeking. Allow incoming
-   connections if macOS asks about the firewall.
+   The site lists only videos and supports in-browser playback and seeking. The menu button
+   (☰) opens a sidebar with search and the category list; search accepts the same field
+   filters as the app and covers all videos. Search text is part of the page address, so it
+   can stay in the phone browser's history. Allow incoming connections if macOS asks about
+   the firewall.
 7. **Lock.** Use the lock button or `⌘L`. Playback stops, the local HTTPS site stops its DB
    connections, the database closes, caches and Recent Documents are cleared, and the unlock
    screen returns. If an import is running it keeps going, with its progress bar at the
@@ -338,8 +341,8 @@ The core test suite covers:
 - library migration and conversion
 - SQLCipher page-size handling around format conversion
 - password verification against all three library formats
-- local HTTPS site authentication, throttling, video-only listing, byte-range streaming
-  and certificate persistence
+- local HTTPS site authentication, throttling, video-only listing, category and search
+  filters, byte-range streaming and certificate persistence
 
 Run it with:
 
@@ -354,7 +357,7 @@ publishes DMG/ZIP artifacts plus a signed Sparkle `appcast.xml`.
 
 ## Releases and updates
 
-- Version: `0.2.13`
+- Version: `0.2.14`
 - Update framework: Sparkle 2.10.1
 - Distribution: GitHub Releases
 - The update feed and archives are signed with an Ed25519 key; the private key is kept in
@@ -370,7 +373,7 @@ See [docs/releases.md](docs/releases.md) for the full release process.
 ## Limitations
 
 - macOS is the supported platform; there is no iOS, Windows or Linux release.
-- The phone site is read-only, serves videos only, and has no search or category filters.
+- The phone site is read-only and serves videos only.
   Playback depends on the phone browser's codecs (for example MP4/MOV H.264/HEVC usually
   play in Safari; MKV/AVI/WMV generally do not); media is not transcoded.
 - The phone site uses a self-signed certificate; the first visit requires accepting a

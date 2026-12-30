@@ -40,6 +40,17 @@ fn split_op(v: &str) -> (&'static str, &str) {
 }
 
 pub fn search(conn: &Connection, query: &str, limit: i64, offset: i64) -> Result<(Vec<MediaItem>, i64)> {
+    search_in_category(conn, query, None, limit, offset)
+}
+
+/// Like [`search`], but only within one category when `category_id` is given.
+pub fn search_in_category(
+    conn: &Connection,
+    query: &str,
+    category_id: Option<&str>,
+    limit: i64,
+    offset: i64,
+) -> Result<(Vec<MediaItem>, i64)> {
     let p = parse(query);
     let mut conds: Vec<String> = vec![];
     let mut args: Vec<Value> = vec![];
@@ -93,6 +104,10 @@ pub fn search(conn: &Connection, query: &str, limit: i64, offset: i64) -> Result
             }
             _ => {}
         }
+    }
+    if let Some(id) = category_id {
+        conds.push("m.category_id = ?".into());
+        args.push(Value::Text(id.into()));
     }
     let where_sql = if conds.is_empty() { String::new() } else { format!("WHERE {}", conds.join(" AND ")) };
     let total: i64 = conn.query_row(

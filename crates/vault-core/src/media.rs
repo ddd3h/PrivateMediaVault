@@ -5,6 +5,7 @@ use crate::{
     Library, MediaItem, MediaType, MediaUpdate, QueuedImports, Result, Tag,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -756,6 +757,25 @@ pub fn list_categories(conn: &Connection) -> Result<Vec<Category>> {
         Ok(Category { id: r.get(0)?, name: r.get(1)?, parent_id: r.get(2)?, sort_order: r.get(3)? })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Categories in list order with the number of videos in each, and the number of all videos.
+pub fn categories_with_video_counts(conn: &Connection) -> Result<(Vec<(Category, i64)>, i64)> {
+    let mut st = conn.prepare(
+        "SELECT category_id, COUNT(*) FROM media WHERE media_type = 'video' GROUP BY category_id",
+    )?;
+    let counts = st
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<HashMap<Option<String>, i64>>>()?;
+    let total = counts.values().sum();
+    let categories = list_categories(conn)?
+        .into_iter()
+        .map(|c| {
+            let n = counts.get(&Some(c.id.clone())).copied().unwrap_or(0);
+            (c, n)
+        })
+        .collect();
+    Ok((categories, total))
 }
 
 pub fn create_category(conn: &Connection, name: &str, parent_id: Option<&str>) -> Result<Category> {
